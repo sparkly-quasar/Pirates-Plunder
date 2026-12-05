@@ -16,9 +16,19 @@ const PAN_SPEED := 620.0
 
 var _dragging := false
 
-## Arrow keys pan continuously; right-drag scrolls, as the original does.
+## In full screen on a computer, the cursor at the very edge of the screen
+## moves the camera that way (pixels from the edge, on the screen itself).
+const EDGE := 8
+
+## Arrow keys pan continuously; right-drag scrolls, as the original does; and
+## in full screen, so does the cursor at an edge of the screen.
 func _process(delta: float) -> void:
-	if main == null or main.typing():
+	if main == null:
+		return
+	var edge := edge_direction()
+	if edge != Vector2.ZERO:
+		main.pan(edge * PAN_SPEED * delta)
+	if main.typing():
 		return # arrow keys move the chat's cursor, not the camera
 	var dir := Vector2.ZERO
 	if Input.is_physical_key_pressed(KEY_LEFT):
@@ -31,6 +41,35 @@ func _process(delta: float) -> void:
 		dir.y -= 1.0
 	if dir != Vector2.ZERO:
 		main.pan(-dir * PAN_SPEED * delta)
+
+## Which way the cursor at a screen edge scrolls (zero unless the game fills
+## the screen on a computer, has the focus, and nothing covers the island).
+func edge_direction() -> Vector2:
+	if Touch.enabled or OS.has_feature("web") or main.curtain_up or main.menu_open():
+		return Vector2.ZERO
+	var mode := DisplayServer.window_get_mode()
+	if mode != DisplayServer.WINDOW_MODE_FULLSCREEN and mode != DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN:
+		return Vector2.ZERO
+	var window := get_window()
+	if window == null or not window.has_focus():
+		return Vector2.ZERO
+	return edge_dir_at(DisplayServer.mouse_get_position() - window.position, window.size)
+
+## The edge scroll for a cursor at `at` in a window of `size` (screen pixels):
+## nothing when it's off the window (on another screen).
+static func edge_dir_at(at: Vector2i, size: Vector2i) -> Vector2:
+	if at.x < 0 or at.y < 0 or at.x >= size.x or at.y >= size.y:
+		return Vector2.ZERO
+	var dir := Vector2.ZERO
+	if at.x < EDGE:
+		dir.x -= 1.0
+	elif at.x >= size.x - EDGE:
+		dir.x += 1.0
+	if at.y < EDGE:
+		dir.y -= 1.0
+	elif at.y >= size.y - EDGE:
+		dir.y += 1.0
+	return dir
 
 func _team() -> int:
 	return server.viewer_team()
@@ -58,6 +97,13 @@ func _unhandled_input(event: InputEvent) -> void:
 				_zoom(1.0 / 1.15)
 			MOUSE_BUTTON_RIGHT:
 				_dragging = true
+	elif event is InputEventMagnifyGesture:
+		_zoom(event.factor) # pinching on a trackpad
+	elif event is InputEventPanGesture:
+		# Two fingers up and down on a trackpad zoom, as a mouse wheel does (a
+		# Mac sends no wheel clicks for a trackpad).
+		if absf(event.delta.y) > absf(event.delta.x):
+			_zoom(pow(1.15, -event.delta.y * 0.5))
 	elif event is InputEventKey and event.pressed and not event.echo:
 		var key: String = KEYS.get(event.keycode, "")
 		if key != "":
@@ -69,6 +115,9 @@ const KEYS := {
 	KEY_1: "stand", KEY_2: "run", KEY_3: "crawl",
 	KEY_R: "reroll", KEY_M: "leave", KEY_C: "centre", KEY_ESCAPE: "menu",
 	KEY_TAB: "next", KEY_T: "chat", KEY_Y: "yes", KEY_N: "no",
+	KEY_S: "scores",
+	KEY_EQUAL: "zoom_in", KEY_PLUS: "zoom_in", KEY_KP_ADD: "zoom_in",
+	KEY_MINUS: "zoom_out", KEY_KP_SUBTRACT: "zoom_out",
 }
 
 ## Does one of the game's actions for this screen's crew: by key, or by a
@@ -105,6 +154,8 @@ func action(what: String) -> void:
 			_cycle_selection()
 		"chat":
 			main.open_chat()
+		"scores":
+			main.toggle_scores()
 		"yes":
 			server.intent(_team(), "handoff", [true])
 		"no":

@@ -6,7 +6,9 @@ extends Control
 ## the crew size; you lead it, and others pick that server here and join. On a
 ## server with a saved match you can continue it instead. Check for Updates
 ## asks the servers found for a newer version and, if one has it, updates
-## from it, before you start or join anything.
+## from it, before you start or join anything. Your Crew keeps your crew
+## (and campaign progress) on a server, to fetch on your other computers and
+## phones (see the "your crew" section below).
 
 const DOWNLOAD_URL := "https://tailscale.com/download"
 const SHARING_URL := "https://tailscale.com/kb/1084/sharing"
@@ -20,6 +22,7 @@ var status_label: Label
 var start_panel: VBoxContainer
 var board_panel: VBoxContainer   # a server's Hall of Fame, when asked for
 var _board_for := {}             # the server it's for
+var crew_panel: VBoxContainer
 var wait_box: ServerLobbyBox
 var update_label: Label
 var update_bar: ProgressBar
@@ -32,6 +35,14 @@ var _picked := {}         # the server a new game is being set up for
 var _ask := {}            # that game's settings
 var _update_peer := 0
 var _update_only := false  # connected only to fetch an update, not to play
+var _crew_server := {}     # the server whose Your Crew is open
+var _crew_busy := false    # connected only about our crew, waiting for the answer
+var _crew_known := false   # we've heard what that server keeps under our code
+var _crew_kept := {}       # ...which is this ({} for nothing)
+var _crew_note := ""       # what happened last, for the panel
+var _crew_armed := ""      # a click that replaces a crew, waiting for its second click
+var _crew_asked := 0       # which errand we're waiting on, so a late timeout leaves a newer one alone
+var _crew_then := ""       # what to say once the server has answered
 ## Look through Tailscale (and on this computer) for servers. The tests turn
 ## it off, and ask only the address they type.
 var scan_tailnet := true
@@ -104,6 +115,10 @@ func _ready() -> void:
 	start_panel.add_theme_constant_override("separation", 8)
 	start_panel.visible = false
 	centre.add_child(start_panel)
+	crew_panel = VBoxContainer.new()
+	crew_panel.add_theme_constant_override("separation", 8)
+	crew_panel.visible = false
+	centre.add_child(crew_panel)
 
 	board_panel = VBoxContainer.new()
 	board_panel.name = "HallOfFame"
@@ -137,6 +152,7 @@ func _ready() -> void:
 	back.custom_minimum_size = Vector2(160, 36)
 	back.pressed.connect(func() -> void:
 		Net.leave()
+		GameConfig.crew_browse = false
 		get_tree().change_scene_to_file("res://scenes/Menu.tscn"))
 	bottom.add_child(back)
 	var again := Button.new()
@@ -169,6 +185,7 @@ func _ready() -> void:
 	Net.updater.download_progress.connect(_on_download_progress)
 	Net.updater.download_failed.connect(_on_download_failed)
 	Net.updater.installing.connect(_on_installing)
+	Net.updater.crew_answered.connect(_on_crew_answered)
 	Net.leave()
 	if scan_tailnet:
 		finder.scan()
@@ -185,6 +202,8 @@ func _ready() -> void:
 		if OS.get_cmdline_user_args().has("--updated"):
 			update_label.visible = true
 			update_label.text = "Updated: you now have version %s." % GameConfig.version()
+	if GameConfig.crew_browse:
+		status_label.text = "Choose Your Crew on a server below to keep your crew there, or to fetch the one you kept."
 	get_tree().create_timer(1.0).timeout.connect(_redraw)
 
 # --- the list --------------------------------------------------------------
@@ -221,14 +240,21 @@ func _look_up() -> void:
 func _redraw() -> void:
 	var servers := finder.servers()
 	var key := JSON.stringify(servers.map(func(s: Dictionary) -> Array:
-		return [s.address, s.v, s.state, s.leader, s.taken, s.open, s.crews, s.people, s.mine, s.players, s.back, s.get("via", "")]))
-	key += str(_busy) + str(start_panel.visible) + _forget_armed
+		return [s.address, s.v, s.state, s.leader, s.taken, s.open, s.crews, s.people, s.mine, s.players, s.back, s.get("via", ""), s.get("keep", false)]))
+	key += str(_busy) + str(start_panel.visible) + _forget_armed + str(crew_panel.visible)
 	if key != _shown:
 		_shown = key
 		for c in list_box.get_children():
 			c.queue_free()
 		for s in servers:
 			list_box.add_child(_server_row(s))
+	if GameConfig.crew_browse and not _busy and not start_panel.visible and not crew_panel.visible:
+		# From Your Crew's Keep It on a Server: straight to the first server that keeps crews.
+		for s in servers:
+			if bool(s.get("keep", false)):
+				GameConfig.crew_browse = false
+				_open_crew.call_deferred(s)
+				break
 	if servers.is_empty():
 		if web:
 			scan_label.text = "Asking the server what it's doing..." if not _scanned or finder.servers().is_empty() and _waited < 6.0 \
@@ -278,6 +304,13 @@ func _server_row(s: Dictionary) -> Control:
 	var buttons := VBoxContainer.new()
 	buttons.add_theme_constant_override("separation", 4)
 	row.add_child(buttons)
+	if bool(s.get("keep", false)):
+		# Works whatever version the server has: a crew is the same everywhere.
+		var crew_b := _button("Your Crew", func() -> void: _open_crew(s))
+		crew_b.name = "YourCrew"
+		crew_b.tooltip_text = "Keep your crew on this server, or fetch the one you kept here from another computer or phone."
+		crew_b.disabled = _busy or start_panel.visible or crew_panel.visible
+		buttons.add_child(crew_b)
 	if _too_old(s):
 		return panel
 	if not web and Updater.compare(str(s.v), GameConfig.version()) > 0:
@@ -332,11 +365,11 @@ func _server_row(s: Dictionary) -> Control:
 				gone.add_theme_color_override("font_color", Color(1.0, 0.55, 0.45))
 			game_row.add_child(gone)
 			stack.add_child(game_row)
-			b.disabled = b.disabled or _busy or start_panel.visible
-			gone.disabled = _busy or start_panel.visible
+			b.disabled = b.disabled or _busy or start_panel.visible or crew_panel.visible
+			gone.disabled = _busy or start_panel.visible or crew_panel.visible
 	for b in buttons.get_children():
 		if b is BaseButton:
-			b.disabled = b.disabled or _busy or start_panel.visible
+			b.disabled = b.disabled or _busy or start_panel.visible or crew_panel.visible
 	return panel
 
 func _server_name(s: Dictionary) -> String:
@@ -439,6 +472,7 @@ func _fill_board(board: Dictionary, note := "") -> void:
 # --- a new game --------------------------------------------------------------
 
 func _open_start(s: Dictionary) -> void:
+	crew_panel.visible = false
 	_picked = s
 	var d: Dictionary = s.defaults
 	_ask = {"crews": int(d.crews), "seats": int(d.crews), "length": int(d.length),
@@ -592,6 +626,11 @@ func _on_joined() -> void:
 
 func _on_join_failed(reason: String) -> void:
 	_busy = false
+	if _crew_busy:
+		_crew_busy = false
+		_crew_note = reason + (" Is the server still running, and can this device reach it?" if reason.begins_with("Couldn't reach") else "")
+		_build_crew()
+		return
 	if _update_only and reason.begins_with("Nobody has started"):
 		# Same version after all, so the server looked at us as a player.
 		_update_only = false
@@ -605,6 +644,13 @@ func _on_join_failed(reason: String) -> void:
 	_redraw()
 
 func _on_server_left() -> void:
+	if _crew_busy:
+		_crew_busy = false
+		_busy = false
+		_crew_note = "The server closed the connection before it answered."
+		_build_crew()
+		_redraw()
+		return
 	if _busy and Net.refusal == "":
 		_busy = false
 		_update_only = false
@@ -696,6 +742,8 @@ func _update_from(s: Dictionary, to_menu := false) -> void:
 	_redraw()
 
 func _on_versions_differ(peer: int, version: String, newer: bool, can_get: bool) -> void:
+	if _crew_busy:
+		return # only here about our crew: versions don't matter
 	if not newer:
 		return # the server sends us away and says why
 	update_label.visible = true
@@ -726,6 +774,271 @@ func _on_download_failed(reason: String) -> void:
 func _on_installing(message: String) -> void:
 	update_label.text = message
 	update_bar.visible = false
+
+# --- your crew, kept on a server -----------------------------------------------
+#
+# A server that keeps crews (its answer says "keep") gets a Your Crew button.
+# It opens a panel that asks the server what it keeps under our crew code
+# (GameConfig.crew_code()), and offers to keep this device's crew there or
+# bring the kept one here. Typing another device's code makes this device use
+# it too. Each errand is a connection of its own: our hello carries it
+# (Net.crew_errand), the server answers once, and we leave.
+
+## Seconds to wait for the server's answer.
+const CREW_WAIT := 10.0
+
+func _open_crew(s: Dictionary) -> void:
+	if _busy:
+		return
+	start_panel.visible = false
+	_crew_server = s
+	_crew_known = false
+	_crew_kept = {}
+	_crew_note = ""
+	_crew_armed = ""
+	crew_panel.visible = true
+	status_label.text = ""
+	_crew_errand({"op": "get"})
+	_redraw()
+
+func _close_crew() -> void:
+	if _crew_busy:
+		Net.leave()
+	_crew_busy = false
+	_busy = false
+	crew_panel.visible = false
+	_redraw()
+
+## Connects to the server about our crew: {"op": "get"} or {"op": "put", "data": ...}.
+func _crew_errand(ask: Dictionary) -> void:
+	if _busy:
+		return
+	if Net.join_game(str(_crew_server.address)) != OK:
+		_crew_note = "That doesn't look like an address."
+		_build_crew()
+		return
+	var errand := ask.duplicate()
+	errand["code"] = GameConfig.crew_code()
+	Net.crew_errand = errand
+	Net.server_request = null
+	_busy = true
+	_crew_busy = true
+	_crew_armed = ""
+	_crew_note = "Keeping your crew on %s..." % _server_name(_crew_server) if ask.op == "put" \
+		else "Asking %s what it keeps for you..." % _server_name(_crew_server)
+	_crew_asked += 1
+	var asked := _crew_asked
+	get_tree().create_timer(CREW_WAIT).timeout.connect(func() -> void:
+		if is_instance_valid(self) and _crew_busy and asked == _crew_asked:
+			Net.leave()
+			_crew_busy = false
+			_busy = false
+			_crew_note = "No answer from %s. Is it still running, and can this device reach it?" % _server_name(_crew_server)
+			_build_crew()
+			_redraw())
+	_build_crew()
+	_redraw()
+
+func _on_crew_answered(_peer: int, answer: Dictionary) -> void:
+	if not _crew_busy:
+		return
+	_crew_busy = false
+	_busy = false
+	Net.leave()
+	if not bool(answer.get("ok", false)):
+		_crew_note = str(answer.get("why", "The server couldn't do that.")).left(300)
+	else:
+		var kept: Variant = answer.get("kept", {})
+		_crew_known = true
+		_crew_kept = {}
+		if kept is Dictionary and not kept.is_empty():
+			_crew_kept = GameConfig.clean_bundle(kept)
+			_crew_kept["at"] = int(kept.get("at", 0)) if (kept.get("at") is int or kept.get("at") is float) else 0
+			_crew_kept["by"] = GameConfig.clean_name(str(kept.get("by", "")))
+		if str(answer.get("op", "")) == "put":
+			_crew_note = "Kept. On your other computers and phones, open Your Crew here and type your crew code: %s." % GameConfig.show_code(GameConfig.crew_code())
+		else:
+			_crew_note = _crew_then
+	_crew_then = ""
+	_build_crew()
+	_redraw()
+
+## Whether two crews (bundles) are the same, sailors and progress.
+static func same_crew(a: Dictionary, b: Dictionary) -> bool:
+	var x := GameConfig.clean_bundle(a)
+	var y := GameConfig.clean_bundle(b)
+	return var_to_bytes(x) == var_to_bytes(y)
+
+## What the server keeps for us, in a sentence.
+func _kept_line() -> String:
+	if not _crew_known:
+		return "Kept here: asking..." if _crew_busy else "Kept here: not known yet."
+	if _crew_kept.is_empty():
+		return "Kept here: nothing under your crew code yet."
+	var line := "Kept here: " + GameConfig.bundle_summary(_crew_kept)
+	var when := GameConfig.saved_when(int(_crew_kept.get("at", 0)))
+	if when != "":
+		line += ". " + when
+		if str(_crew_kept.get("by", "")) != "":
+			line += " by " + str(_crew_kept.by)
+	return line + "."
+
+func _build_crew() -> void:
+	if not crew_panel.visible:
+		return
+	for c in crew_panel.get_children():
+		crew_panel.remove_child(c) # out at once, so the new controls keep their names
+		c.queue_free()
+	var s := _crew_server
+	crew_panel.add_child(_title("YOUR CREW ON %s" % _server_name(s).to_upper(), 22))
+	crew_panel.add_child(_small("Keep your crew here, with your campaign progress, and fetch it on your other computers and phones that reach this server. Your crew code ties them together: type it once on each device."))
+	var mine := GameConfig.crew_bundle()
+	crew_panel.add_child(_label("On this device: %s." % GameConfig.bundle_summary(mine), 15))
+	var kept_label := _label(_kept_line(), 15)
+	kept_label.name = "KeptLine"
+	kept_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	kept_label.custom_minimum_size = Vector2(700, 0)
+	crew_panel.add_child(kept_label)
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	var same := _crew_known and not _crew_kept.is_empty() and same_crew(mine, _crew_kept)
+	var keep := _button("Click Again to Replace It" if _crew_armed == "put" else "Keep This Device's Crew Here", _keep_here)
+	keep.name = "KeepHere"
+	keep.disabled = _busy or not _crew_known or GameConfig.bundle_empty(mine) or same
+	keep.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(keep)
+	var bring := _button("Click Again to Replace It" if _crew_armed == "get" else "Bring the Kept Crew to This Device", _bring_here)
+	bring.name = "BringHere"
+	bring.disabled = _busy or _crew_kept.is_empty() or same
+	bring.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(bring)
+	crew_panel.add_child(row)
+	if same:
+		crew_panel.add_child(_small("This device and the server have the same crew."))
+
+	var code_row := HBoxContainer.new()
+	code_row.add_theme_constant_override("separation", 8)
+	code_row.add_child(_label("Your crew code:", 15))
+	var code := _label(GameConfig.show_code(GameConfig.crew_code()), 19)
+	code.name = "CrewCode"
+	code.add_theme_color_override("font_color", Color(1.0, 0.87, 0.55))
+	code_row.add_child(code)
+	code_row.add_child(_button("Copy", func() -> void:
+		DisplayServer.clipboard_set(GameConfig.show_code(GameConfig.crew_code()))
+		_crew_note = "Copied your crew code."
+		_build_crew()))
+	crew_panel.add_child(code_row)
+	var use_row := HBoxContainer.new()
+	use_row.add_theme_constant_override("separation", 8)
+	use_row.add_child(_label("A code from another device:", 15))
+	var code_edit := LineEdit.new()
+	code_edit.name = "CodeEdit"
+	code_edit.placeholder_text = "XXXX-XXXX-XXXX"
+	code_edit.max_length = 20
+	code_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	code_edit.custom_minimum_size = Vector2(0, 34)
+	use_row.add_child(code_edit)
+	var use := _button("Use This Code", func() -> void: _use_code(code_edit.text))
+	use.name = "UseCode"
+	use.disabled = _busy
+	code_edit.text_submitted.connect(func(t: String) -> void:
+		if not _busy:
+			_use_code(t))
+	use_row.add_child(use)
+	crew_panel.add_child(use_row)
+	var sign_row := HBoxContainer.new()
+	sign_row.add_theme_constant_override("separation", 8)
+	sign_row.add_child(_label("Or a name and password:", 15))
+	var name_edit := LineEdit.new()
+	name_edit.name = "CrewName"
+	name_edit.placeholder_text = "name"
+	name_edit.max_length = 32
+	name_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	name_edit.custom_minimum_size = Vector2(0, 34)
+	sign_row.add_child(name_edit)
+	var pass_edit := LineEdit.new()
+	pass_edit.name = "CrewPassword"
+	pass_edit.placeholder_text = "password"
+	pass_edit.secret = true
+	pass_edit.max_length = 64
+	pass_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pass_edit.custom_minimum_size = Vector2(0, 34)
+	sign_row.add_child(pass_edit)
+	var sign := _button("Use These", func() -> void: _use_login(name_edit.text, pass_edit.text))
+	sign.name = "UseLogin"
+	sign.disabled = _busy
+	sign.tooltip_text = "The same name and password on each device reach the same kept crew. The password is never stored or sent: it only makes your crew code."
+	pass_edit.text_submitted.connect(func(_t: String) -> void:
+		if not _busy:
+			_use_login(name_edit.text, pass_edit.text))
+	sign_row.add_child(sign)
+	crew_panel.add_child(sign_row)
+
+	if _crew_note != "":
+		var note := _label(_crew_note, 15)
+		note.name = "CrewNote"
+		note.add_theme_color_override("font_color", Color(1.0, 0.87, 0.55))
+		note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		note.custom_minimum_size = Vector2(700, 0)
+		crew_panel.add_child(note)
+	var close := _button("Close", _close_crew)
+	close.name = "CloseCrew"
+	close.custom_minimum_size = Vector2(120, 36)
+	crew_panel.add_child(close)
+
+## Keep This Device's Crew Here: asks twice when it would replace a
+## different crew kept there.
+func _keep_here() -> void:
+	if not _crew_kept.is_empty() and _crew_armed != "put":
+		_crew_armed = "put"
+		_crew_note = "The crew kept here (%s) would be replaced by this device's. Click again to replace it." % GameConfig.bundle_summary(_crew_kept)
+		_build_crew()
+		return
+	_crew_errand({"op": "put", "data": GameConfig.crew_bundle()})
+
+## Bring the Kept Crew to This Device: asks twice when it would replace a
+## crew trained here. The one it replaces is kept on this device, in
+## GameConfig.crew_backup_path.
+func _bring_here() -> void:
+	if _crew_kept.is_empty():
+		return
+	if not GameConfig.bundle_empty(GameConfig.crew_bundle()) and _crew_armed != "get":
+		_crew_armed = "get"
+		_crew_note = "This device's crew (%s) would be replaced by the one kept here. Click again to replace it." % GameConfig.bundle_summary(GameConfig.crew_bundle())
+		_build_crew()
+		return
+	_crew_armed = ""
+	var got := GameConfig.take_bundle(_crew_kept)
+	_crew_note = "Your crew is on this device now: %s." % GameConfig.bundle_summary(got)
+	_build_crew()
+
+## Use These: the crew code a name and password make (GameConfig.code_for).
+func _use_login(name: String, password: String) -> void:
+	var code := GameConfig.code_for(name, password)
+	if code == "":
+		_crew_note = "Type a name, and a password of at least %d characters." % GameConfig.MIN_PASSWORD
+		_build_crew()
+		return
+	_use_code(code)
+
+## Use This Code: this device saves to and fetches from that code from now
+## on. Then ask the server what it keeps under it.
+func _use_code(raw: String) -> void:
+	var before := GameConfig.crew_code()
+	if not GameConfig.set_crew_code(raw):
+		_crew_note = "That isn't a crew code: it's 12 letters and digits, like %s." % GameConfig.show_code(before)
+		_build_crew()
+		return
+	if GameConfig.crew_code() == before:
+		_crew_note = "That's this device's code already."
+		_build_crew()
+		return
+	_crew_known = false
+	_crew_kept = {}
+	_crew_then = "This device uses crew code %s now (it was %s: write that down if you might want it back)." % [
+		GameConfig.show_code(GameConfig.crew_code()), GameConfig.show_code(before)]
+	_crew_errand({"op": "get"})
 
 # --- small ui helpers -----------------------------------------------------------
 

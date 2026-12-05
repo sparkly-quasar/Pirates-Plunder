@@ -59,6 +59,18 @@ extends Node
 #   godot --headless --path . -- --server --port=24697 --once
 #   godot --headless --path . res://tools/NetTest.tscn -- --role=royale-ann --player-name=Ann
 #   godot --headless --path . res://tools/NetTest.tscn -- --role=royale-bo --player-name=Bo
+# Your Crew kept on a server, between devices (see net_crew_driver.gd);
+# tools/crew_test.sh runs them, one after another:
+#   godot --headless --path . -- --server --port=24671 --saves=<folder>
+#   godot --headless --path . res://tools/NetTest.tscn -- --role=crew-ann
+#   godot --headless --path . res://tools/NetTest.tscn -- --role=crew-phone
+#   godot --headless --path . res://tools/NetTest.tscn -- --role=crew-old --pretend-version=0.0.1
+#   godot --headless --path . res://tools/NetTest.tscn -- --role=crew-cheat
+# Choosing your crew and the dice roll (see net_dice_driver.gd);
+# tools/dice_test.sh runs them:
+#   godot --headless --path . -- --server --port=24665 --once
+#   godot --headless --path . res://tools/NetTest.tscn -- --role=dice-a --player-name=Alice
+#   godot --headless --path . res://tools/NetTest.tscn -- --role=dice-b --player-name=Bob
 # The scene change into the real game frees this node, so the work is done by
 # a driver parked on the root, which survives it. Not shipped.
 
@@ -67,6 +79,9 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--role="):
 			role = a.trim_prefix("--role=")
+	# These tests expect the usual first crew (the NAVS, then each in turn);
+	# only the dice test rolls for it. Its servers get --no-dice the same way.
+	GameConfig.dice = role.begins_with("dice-")
 	var driver := Node.new()
 	# --role=crews-host / crews-pirates / crews-corsairs: the four-crew test.
 	var script := "res://tools/net_driver.gd"
@@ -92,6 +107,10 @@ func _ready() -> void:
 		script = "res://tools/net_royale_driver.gd"
 	elif role.begins_with("finder"):
 		script = "res://tools/net_finder_driver.gd"
+	elif role.begins_with("dice-"):
+		script = "res://tools/net_dice_driver.gd"
+	elif role.begins_with("crew-"):
+		script = "res://tools/net_crew_driver.gd"
 	driver.set_script(load(script))
 	driver.set("role", role)
 	get_tree().root.add_child.call_deferred(driver)

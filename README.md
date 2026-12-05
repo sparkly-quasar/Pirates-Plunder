@@ -59,7 +59,10 @@ Inspired by the 1996 PC game *Richard Carr's Treasure Island*, and built with
   between islands.
 - **Multiplayer for up to four crews:** on one computer, friend to friend,
   or on a server you leave running. Free-for-all or 2v2, with chat, saved
-  matches and automatic reconnecting.
+  matches and automatic reconnecting. Pick your crew, and roll a die for the
+  first move.
+- **Your crew on every device:** keep it on a server and bring it to another
+  computer, a phone or a browser, with a name and password.
 - **Battle Royale:** every player brings the crew they've trained, and every
   crew is for itself on a big island.
 - **Play on a phone** in the browser, laid out for the screen held sideways.
@@ -125,7 +128,12 @@ New to it? **Single Player → Tutorial** walks you through everything below.
 - **Enter** ends your turn. **Esc** opens the menu: pause, volume, saving,
   and the full list of controls.
 - The view stays where you put it: drag, the arrow keys, the wheel or the
-  mini-map move it, and **C** jumps to whoever is selected.
+  mini-map move it, and **C** jumps to whoever is selected. Zoom with the
+  wheel, a pinch or two fingers on a trackpad, or **+** and **-**. In full
+  screen, the cursor at an edge of the screen scrolls that way. When one of
+  yours is attacked on someone else's turn, the view goes to the fight.
+- With three or four crews a scoreboard shows who's leading: **Hide Scores**
+  beside Menu, or **S**, puts it away.
 
 On a phone: tap to select and move, drag to look around, pinch to zoom, and
 a bar of big buttons stands in for the keys.
@@ -150,7 +158,8 @@ a bar of big buttons stands in for the keys.
   one try at a skill or an attitude.
 - **Your Crew** shows everyone you've been training: their skills, how far
   coaching can take them, their confidence and their lifetime careers. It's
-  kept automatically after every game.
+  kept automatically after every game. **Keep It on a Server** takes it to
+  another computer, a phone or a browser (see Multiplayer).
 - **Tutorial:** a guided island that walks a new player through selecting and
   moving, stances, ending the turn, digging, carrying and handing over a
   chest, the menu and a sword fight, moving on as each step is done.
@@ -185,6 +194,19 @@ a bar of big buttons stands in for the keys.
 - **Turn clock:** online games can have a turn limit (none to 5 minutes;
   servers start at 3). A clock beside the Menu button shows whose turn it is
   and the time left.
+- **Choose your crew, roll for the first move.** In a server's lobby, or
+  joining a friend's game, move to any crew that's still open or the
+  computer's (**Sail the Corsairs instead**). Each game opens with a dice
+  roll: every crew clicks its die, the highest moves first, and a tie for
+  the highest rolls again (the computer rolls for its own crews).
+- **Your crew on every device:** keep your single-player crew (coaching,
+  names, campaign progress) on a server and fetch it on another computer, a
+  phone or a browser. In **Play on a Server**, press **Your Crew** beside a
+  server, then sign in with a name and password or use the 12-letter crew
+  code shown there. The password never leaves your device: the game turns
+  it into the crew code itself.
+- **A pause holds:** pause an online game and it stays paused until you
+  resume it, or until every other player votes to carry on from their menu.
 - **Chat** to everyone, or in 2v2 just to your side (press **T**).
 - **Online matches save** after every game, and **Continue Online Match**
   picks one up again with each friend's crew. A lost connection reconnects

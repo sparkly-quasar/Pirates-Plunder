@@ -27,7 +27,9 @@ It runs one match at a time:
    the island and the crew size, and with four crews free-for-all or 2v2.
    They sail the NAVS and **lead** the game.
 2. **Lobby.** Others pick the server and **Join**. They're seated in turn
-   order (NAVS, Pirates, Corsairs, Buccaneers) and each chooses a crew. The
+   order (NAVS, Pirates, Corsairs, Buccaneers), and anyone may move to a
+   crew that's still open or the computer's (**Sail the X instead**). Each
+   chooses a crew. The
    game sets sail once every seat has a player who has chosen, or when the
    leader presses **Set Sail** (once everyone there has chosen), with the
    computer in the empty seats. If the leader leaves first, the next player
@@ -35,7 +37,10 @@ It runs one match at a time:
 3. **Match.** It plays game after game, with coaching between games, as any
    online match does. If a player leaves, the computer takes over their crew;
    if their connection drops, the game waits for them first (see below).
-   Nobody new can join a match that has already started.
+   Nobody new can join a match that has already started. Each game opens
+   with a **dice roll**: every crew rolls a die and the highest moves first
+   (the computer rolls for its crews; after 20 seconds the game rolls for
+   anyone who hasn't; a tie for the highest rolls again).
 4. **When every player has gone**, the game is saved for them and the server
    is free again. Each player's server list offers their saved games to
    **Continue** (see Saved games, below).
@@ -125,8 +130,8 @@ suits Docker. A value on the command line wins over the environment.
 | `crew-size` | 10 | People per crew, 1 to 16. Players choose exactly this many. With `lobby=players`, what a new game starts from. |
 | `difficulty` | normal | `easy`, `normal` or `hard`, for the computer's crews. With `lobby=players`, what a new game starts from. |
 | `turn-seconds` | 0 | Longest a player's turn can last. When time runs out, an unanswered fight is settled (the attacker backs off, the defender defends cautiously) and the turn passes on. Players are warned at 30 and 10 seconds. 0 means no limit. |
-| `pause` | true | Whether players may pause. |
-| `pause-seconds` | 120 | Longest a pause can last before the game carries on. 0 means no limit. |
+| `pause` | true | Whether players may pause. A pause lasts until whoever paused resumes it, or every other player votes to carry on (in the game's menu). |
+| `pause-seconds` | 0 | Longest a pause can last before the game carries on by itself. 0 means no limit. |
 | `choose-seconds` | 300 | How long a player has to choose a crew in the lobby. |
 | `join-seconds` | 120 | How long a copy can stay connected without a seat (a wrong version, for example), unless it is downloading an update from the server. |
 | `load-seconds` | 90 | How long everyone has to load the island. The computer replaces anyone slower. |
@@ -138,6 +143,9 @@ suits Docker. A value on the command line wins over the environment.
 | `auto-update` | true | Keep the server on the newest version by itself: it looks in the game's public releases on GitHub every `update-hours` (and as soon as a newer copy tries to join), downloads a newer server package, checks it against the release's fingerprints, and once nobody is connected, restarts into it with the same settings. Needs the server started by `run.sh`, as the Docker image and `pirates-plunder.service` do. `false` stays on this version. See How updating works. |
 | `update-hours` | 1 | How often auto-update looks for a newer version. |
 | `updates` | (in saves) | Where auto-update keeps the versions it downloads (about 330 MB each; it keeps only the one it's running). By default `updates` inside the saves folder, so Docker's volume keeps it. |
+| `dice` | true | Open each game with a dice roll for who moves first. `false`: the NAVS move first in the first game, then each crew in turn, game by game, as before 0.17.0. |
+| `keep-crews` | true | Keep players' crews and campaign progress for their other devices (see Crews kept for other devices, below). Needs `saves`. |
+| `crew-days` | 365 | A kept crew nobody has saved or fetched for this many days is deleted. 0 keeps them (at most 500; the ones untouched longest go first). |
 | `tick` | 30 | Frames per second. The game is turn-based, so 30 is plenty and keeps CPU use low. |
 | `once` | false | Quit when the first match ends instead of opening a new lobby. The tests use this. |
 
@@ -601,10 +609,31 @@ after every game (and the host can Save and Quit partway through one), and
 **Continue Online Match** (main menu, Multiplayer) hosts it again for the same
 friends.
 
+## Crews kept for other devices
+
+Players can keep their single-player crew (with its coaching, names and
+campaign progress) on the server and fetch it on another computer, a phone or
+a web browser: **Play on a Server**, then **Your Crew** on the server's row
+(or **Keep It on a Server** on the Your Crew screen). It's found by a **crew
+code** (12 letters and digits, shown as `XXXX-XXXX-XXXX`), or by a name and
+password: the game turns those into the code itself, so the password never
+leaves the player's device. Bringing a crew onto a device that already has
+one asks twice, and keeps the old one in `crew_backup.cfg`.
+
+Crews live in a `crews` folder inside `saves`, one small file each, named by a
+hash of the code (so the folder doesn't give the codes away). The server
+checks every crew against the coaching caps before keeping it, so an edited
+crew is kept as one the game could have trained. It answers at most 30 crew
+requests a minute in all, and never writes a code to its log. A copy on a
+different version from the server's can still keep and fetch its crew without
+updating first (both need 0.17.0 or later).
+
 ## What it doesn't do yet
 
-- **Encryption.** Traffic is not encrypted, chat included. That's fine among
-  friends; before strangers or accounts, ENet's DTLS first.
+- **Encryption.** The game's own traffic is not encrypted, chat and crew
+  codes included (Tailscale encrypts everything between machines on a
+  tailnet, and https pages are encrypted by `tailscale serve`). That's fine
+  among friends; before strangers, ENet's DTLS first.
 - **Cheat-proofing.** Each player's copy is sent every person's position and
   only hides opponents it can't see, so a modified copy could reveal them.
   That's fine among friends. Before the server is open to strangers, the

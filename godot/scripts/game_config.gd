@@ -178,6 +178,9 @@ var auto_browse := ""
 ## (its server-list entry) and the player said yes: the server list fetches
 ## it straight away, and the game restarts into the menu.
 var update_from := {}
+## Set by Your Crew's "Keep It on a Server": the server list opens Your Crew on
+## the first server that keeps crews.
+var crew_browse := false
 
 ## This build's version, from project.godot (the one place it's set). Tests
 ## can pose as another version with --pretend-version=X.
@@ -850,6 +853,7 @@ func delete_save(path := "") -> void:
 ## only random letters, nothing about the player. Tests running several copies
 ## on one computer give each its own with --player-id=.
 const PLAYER_PATH := "user://player.cfg"
+var player_path := PLAYER_PATH # the tests point this elsewhere
 var _player_id := ""
 
 func player_id() -> String:
@@ -860,12 +864,12 @@ func player_id() -> String:
 			_player_id = a.trim_prefix("--player-id=")
 			return _player_id
 	var cfg := ConfigFile.new()
-	if cfg.load(PLAYER_PATH) == OK:
+	if cfg.load(player_path) == OK:
 		_player_id = str(cfg.get_value("player", "id", ""))
 	if _player_id == "":
 		_player_id = Crypto.new().generate_random_bytes(8).hex_encode()
 		cfg.set_value("player", "id", _player_id)
-		cfg.save(PLAYER_PATH)
+		cfg.save(player_path)
 	return _player_id
 
 ## The name other players see on a server: in its lobby and in their server
@@ -879,7 +883,7 @@ func player_name() -> String:
 		if a.begins_with("--player-name="):
 			_player_name = clean_name(a.trim_prefix("--player-name="))
 	var cfg := ConfigFile.new()
-	if _player_name == "" and cfg.load(PLAYER_PATH) == OK:
+	if _player_name == "" and cfg.load(player_path) == OK:
 		_player_name = clean_name(str(cfg.get_value("player", "name", "")))
 	if _player_name == "" and not OS.has_feature("web"): # a browser's USER is just "web_user"
 		var user := OS.get_environment("USER") if OS.has_environment("USER") else OS.get_environment("USERNAME")
@@ -894,10 +898,10 @@ func set_player_name(raw: String) -> void:
 		return
 	_player_name = clean
 	var cfg := ConfigFile.new()
-	cfg.load(PLAYER_PATH)
+	cfg.load(player_path)
 	cfg.set_value("player", "id", player_id())
 	cfg.set_value("player", "name", clean)
-	cfg.save(PLAYER_PATH)
+	cfg.save(player_path)
 
 ## A name fit to show anyone: printable, no BBCode brackets, at most 20 long.
 static func clean_name(raw: String) -> String:
@@ -906,6 +910,137 @@ static func clean_name(raw: String) -> String:
 		if ch.unicode_at(0) >= 32 and ch.unicode_at(0) != 127 and not ch in ["[", "]"]:
 			out += ch
 	return out.strip_edges().left(20).strip_edges()
+
+# --- your crew, kept on a server ---------------------------------------------
+
+## A crew code ties your devices together. Each device keeps one (in
+## player.cfg), and a server keeps a crew and its campaign progress under it
+## (scripts/crew_store.gd). Type one device's code on another, and both save
+## to and fetch from the same place. Twelve letters and digits from Crockford's
+## base 32 (no I, L, O or U, so nothing reads as something else): 60 bits,
+## far too many to guess.
+const CODE_ALPHABET := "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+const CODE_LENGTH := 12
+## The most sailors kept on a server (a crew of 64 is still only a few KB).
+const KEEP_MAX_PEOPLE := 64
+## Before a crew from a server replaces this device's, the old one is put here.
+const CREW_BACKUP_PATH := "user://crew_backup.cfg"
+var crew_backup_path := CREW_BACKUP_PATH # the tests point this elsewhere
+var _crew_code := ""
+
+func crew_code() -> String:
+	if _crew_code != "":
+		return _crew_code
+	var cfg := ConfigFile.new()
+	if cfg.load(player_path) == OK:
+		_crew_code = normalize_code(str(cfg.get_value("player", "crew_code", "")))
+	if _crew_code == "":
+		_crew_code = new_code()
+		_store_code(cfg)
+	return _crew_code
+
+## Use the code from another device from now on. False if it isn't one.
+func set_crew_code(raw: String) -> bool:
+	var code := normalize_code(raw)
+	if code == "":
+		return false
+	_crew_code = code
+	var cfg := ConfigFile.new()
+	cfg.load(player_path)
+	_store_code(cfg)
+	return true
+
+func _store_code(cfg: ConfigFile) -> void:
+	cfg.set_value("player", "id", player_id())
+	cfg.set_value("player", "crew_code", _crew_code)
+	cfg.save(player_path)
+
+static func new_code() -> String:
+	var out := ""
+	for b in Crypto.new().generate_random_bytes(CODE_LENGTH):
+		out += CODE_ALPHABET[b % CODE_ALPHABET.length()] # 256 is a multiple of 32: no letter favoured
+	return out
+
+## A code as typed (any case, with or without dashes or spaces; O read as 0,
+## I and L as 1), or "" if it isn't one.
+static func normalize_code(raw: String) -> String:
+	var out := ""
+	for ch in raw.to_upper():
+		var c: String = {"O": "0", "I": "1", "L": "1", "U": "V"}.get(ch, ch)
+		if CODE_ALPHABET.contains(c):
+			out += c
+		elif not c in [" ", "-", "_", "."]:
+			return ""
+	return out if out.length() == CODE_LENGTH else ""
+
+## The crew code for a name and password, so anyone can use the same pair on
+## every device instead of copying a code across. Only the code is kept or
+## sent anywhere, never the password. "" if the name is empty or the password
+## is shorter than MIN_PASSWORD.
+const MIN_PASSWORD := 6
+static func code_for(name: String, password: String) -> String:
+	var who := name.strip_edges().to_lower()
+	if who == "" or password.length() < MIN_PASSWORD:
+		return ""
+	var digest := ("pirates-plunder crew|%s|%s" % [who, password]).sha256_text().hex_decode()
+	var out := ""
+	for i in CODE_LENGTH:
+		out += CODE_ALPHABET[digest[i] % CODE_ALPHABET.length()]
+	return out
+
+## "ABCD-EFGH-JKMN", easier to read out and type.
+static func show_code(code: String) -> String:
+	return "%s-%s-%s" % [code.substr(0, 4), code.substr(4, 4), code.substr(8, 4)]
+
+## This device's crew and campaign progress, as a server keeps them.
+func crew_bundle() -> Dictionary:
+	return clean_bundle({"crew": crew, "campaign": Campaign.progress()})
+
+## A crew kept elsewhere, checked (CharacterStats.clean_saved, and
+## Campaign.clean_progress): {"crew": [...], "campaign": {...}}. Anything that
+## isn't a sailor, and a second sailor with the same name, is left out.
+static func clean_bundle(raw: Variant) -> Dictionary:
+	var people := []
+	var names := {}
+	if raw is Dictionary and raw.get("crew") is Array:
+		for d in raw.crew.slice(0, KEEP_MAX_PEOPLE):
+			var c := CharacterStats.clean_saved(d)
+			if c.is_empty() or names.has(c.name):
+				continue
+			names[c.name] = true
+			people.append(c)
+	return {"crew": people, "campaign": Campaign.clean_progress(raw.get("campaign") if raw is Dictionary else null)}
+
+## Nothing in it worth keeping: no sailors, no islands won.
+static func bundle_empty(b: Dictionary) -> bool:
+	var c: Dictionary = b.get("campaign", {})
+	return b.get("crew", []).is_empty() and Campaign.progress_won(c) == 0 and c.get("done", []).is_empty() \
+		and not bool(c.get("captain", false))
+
+## "12 sailors, 5 of 15 campaign islands won", for the screens.
+static func bundle_summary(b: Dictionary) -> String:
+	var n: int = b.get("crew", []).size()
+	var won: int = Campaign.progress_won(b.get("campaign", {}))
+	var text := "no sailors yet" if n == 0 else "%d sailor%s" % [n, "" if n == 1 else "s"]
+	if won > 0:
+		text += ", %d of %d campaign islands won" % [won, Campaign.count()]
+	if bool(b.get("campaign", {}).get("captain", false)):
+		text += ", a Captain"
+	return text
+
+## Takes in a crew kept on a server in place of this device's crew and
+## campaign progress. The old ones go to crew_backup_path first, so a wrong
+## click can be undone by hand. Returns what was taken in.
+func take_bundle(raw: Variant) -> Dictionary:
+	var b := clean_bundle(raw)
+	var cfg := ConfigFile.new()
+	cfg.set_value("crew", "people", crew)
+	cfg.set_value("campaign", "progress", Campaign.progress())
+	cfg.save(crew_backup_path)
+	crew = b.crew
+	save_crew()
+	Campaign.set_progress(b.campaign)
+	return b
 
 # --- a match ----------------------------------------------------------------
 
@@ -955,6 +1090,15 @@ func first_team() -> int:
 	if in_campaign() and Campaign.chapter(campaign_chapter).get("pirates_first", false):
 		return 1
 	return (match_games % team_count) if in_match() else 0
+
+## Multiplayer games (online, or players sharing one computer) open with a
+## dice roll for who moves first (GameServer.start_roll); the rest start with
+## first_team(). The tests that need a known first crew switch it off
+## (--no-dice).
+var dice := not OS.get_cmdline_user_args().has("--no-dice")
+
+func dice_start() -> bool:
+	return dice and in_match() and teams_in_play() > 1 and mode != Mode.GUEST and not tutorial
 
 func in_campaign() -> bool:
 	return campaign_chapter >= 0 and mode == Mode.COMPUTER

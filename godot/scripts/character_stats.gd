@@ -261,6 +261,34 @@ func apply_saved(d: Dictionary) -> void:
 			var v: Variant = c.get(k, 0)
 			career[k] = maxi(0, int(v)) if (v is int or v is float) else 0
 
+## A saved sailor that came from elsewhere (another device, by way of a
+## server), checked and tidied: a known class, a name, and every number
+## within what play and coaching can reach (so an edited file can't hand
+## anyone more than the coaching caps). {} if it isn't a sailor at all.
+static func clean_saved(raw: Variant) -> Dictionary:
+	if not raw is Dictionary or not (raw.get("kind") is int or raw.get("kind") is float):
+		return {}
+	var k := int(raw.kind)
+	if k < 0 or k >= Kind.size():
+		return {}
+	var name := GameConfig.clean_name(str(raw.get("name", ""))).left(GameConfig.MAX_NAME_LENGTH).strip_edges()
+	if name == "":
+		return {}
+	var st := make(k as Kind, name)
+	if str(raw.get("special", "")) == Campaign.SPECIAL_VEGA:
+		st = Campaign.make_vega()
+		st.person_name = name
+	for key in SKILLS + ["team_spirit", "confidence"]:
+		var v: Variant = raw.get(key)
+		if (v is int or v is float) and is_finite(float(v)):
+			var top := 100.0 if key == "confidence" else st.coach_cap(key)
+			var bottom := 20.0 if key == "team_spirit" else 0.0
+			st.set(key, clampf(float(v), bottom, maxf(top, float(st.get(key)))))
+	for key in ATTITUDES:
+		if raw.get(key) is bool:
+			st.set(key, raw[key])
+	return st.to_dict()
+
 static func make(kind_: Kind, person: String = "") -> CharacterStats:
 	var s := CharacterStats.new()
 	s.kind = kind_

@@ -72,7 +72,12 @@ func _ready() -> void:
 		for c in target_controls:
 			c.visible = false
 		Net.opponent_left.connect(_on_host_lost)
+		Net.seat_changed.connect(_on_seat_changed)
 	_refresh()
+
+## We asked to sail another crew, and the host said yes: the screen again, for it.
+func _on_seat_changed() -> void:
+	get_tree().reload_current_scene()
 
 func _on_host_lost() -> void:
 	GameConfig.menu_notice = Net.farewell("The server closed the game." if Net.dedicated else "The host closed the game.")
@@ -113,7 +118,7 @@ func _build() -> void:
 	columns.add_child(_island_panel())
 	columns.add_child(_team_panel())
 
-	if _guest() and Net.dedicated:
+	if _guest():
 		lobby_box = ServerLobbyBox.new()
 		root.add_child(lobby_box)
 	if _guest():
@@ -153,7 +158,7 @@ func _guest_intro() -> String:
 func _guest_who() -> String:
 	var crew := GameConfig.team_name(GameConfig.my_team).to_upper()
 	if not Net.dedicated:
-		return "Your friend chose this island. Pick your crew: the %s." % crew
+		return "Your friend chose this island. Pick your crew: the %s (or take another crew below)." % crew
 	if Net.i_lead():
 		return "You started this game on the server. Pick your crew: the %s. Once everyone here has chosen, you can set sail." % crew
 	var leader := int(Net.lobby.get("leader", -1))

@@ -13,7 +13,7 @@ GODOT=${GODOT:-godot}
 PORT=24697
 logs=$(mktemp -d)
 
-"$GODOT" --headless --path . -- --server --port=$PORT --lobby=always --once --turn-seconds=10 \
+"$GODOT" --headless --path . -- --server --no-dice --port=$PORT --lobby=always --once --turn-seconds=10 \
 	--start-after=0 --load-seconds=30 --downloads="$logs/no-downloads" --saves="$logs/saves" > "$logs/server.txt" 2>&1 &
 server=$!
 sleep 3 # let it start listening

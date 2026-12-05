@@ -90,9 +90,12 @@ multiplayer. Built in **Godot 4** (GDScript).
   generally; `GameServer._check_victory`). A crew that's all captured is out of
   the turn order; last crew standing wins; level leaders with every chest
   aboard is a draw. The HUD says how many you need, and a scoreboard (top right)
-  shows every crew's chests, who's still ashore, and whose move it is.
-- **Turn order** NAVS, Pirates, Corsairs, Buccaneers. In a match the crew that
-  moves first rotates from game to game.
+  shows every crew's chests, who's still ashore, and whose move it is (on a
+  computer, the Hide Scores button beside Menu or S hides it, remembered in
+  settings.cfg).
+- **Turn order** NAVS, Pirates, Corsairs, Buccaneers. In a multiplayer match a
+  dice roll at the start of each game decides who moves first (`--no-dice`, or a
+  server's `dice=false`: the crew that moves first rotates from game to game).
 - **Online:** up to three guests; the host assigns each a crew, waits for every
   friend's seat, and can start early with the computer in the empty seats. Each
   guest gets snapshots of their own crew's view (fog only when it changed). A

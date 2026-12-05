@@ -40,6 +40,7 @@ signal game_won
 signal duel_changed
 signal duel_resolved(text: String)
 signal offer_changed
+signal dice_changed ## the roll for who moves first changed (a die rolled, a tie, the result, or it's over)
 
 const NAVS := Character.Team.NAVS
 const PIRATES := Character.Team.PIRATES
@@ -70,6 +71,20 @@ var sides: Array = []
 var _hotseat_view := 0
 ## A hosted game holds still until the guest has landed.
 var started := true
+
+## Multiplayer games open with a dice roll for who moves first (start_roll()).
+## Each crew clicks its die and whoever runs the game rolls it, so nobody can
+## load the dice; the computer's crews roll by themselves. Highest moves first;
+## crews level at the top roll again. Nothing else happens until it's settled.
+const ROLL_WAIT := 20.0     ## seconds before the dice are rolled for anyone who hasn't
+const ROLL_COMPUTER := 0.9  ## a computer crew's pause before rolling
+const ROLL_SHOW := 2.5      ## seconds the result shows before the first turn
+var rolling := false
+var rolls := {}             ## crew -> its latest roll, 1 to 6
+var roll_wait: Array = []   ## crews still to roll this round
+var roll_text := ""         ## what happened: a tie to roll again, or who moves first
+var _roll_clock := 0.0
+var _roll_show := -1.0      ## > 0 while the result shows
 
 ## Everyone on the island, both teams. A person's index here is their id, and
 ## is the same on both machines because both build the rosters identically.
@@ -165,11 +180,16 @@ signal goal_changed
 ## walker's id -> the carrier's id. When they arrive they ask for it.
 var meeting := {}
 
-## Online, either player can pause the game for both; nothing moves and no
-## clock runs until someone resumes. (On one computer the menu freezes the
-## whole scene instead.) paused_by = the team that paused.
+## Online, any player can pause the game for everyone; nothing moves and no
+## clock runs until they resume it, or every other player votes to carry on.
+## (On one computer the menu freezes the whole scene instead.) paused_by =
+## the team that paused; resume_votes = the other crews that want to go on.
 var paused := false
 var paused_by := -1
+var resume_votes: Array = []
+## A player's pause that a hold (a dropped connection) interrupted, to go
+## back to when the hold ends.
+var _pause_before := -1
 ## paused_by while the game waits for a player who lost their connection.
 const HELD := -2
 
@@ -418,8 +438,13 @@ func _watched(c: Character) -> bool:
 func _process(delta: float) -> void:
 	if not is_authority:
 		return
+	if paused and paused_by >= 0:
+		_check_pause()
 	_tick_clock(delta)
-	if not won and started and not paused:
+	if rolling:
+		if started and not paused:
+			_tick_roll(delta)
+	elif not won and started and not paused:
 		if not duel.is_empty():
 			_tick_duel(delta)
 		else:
@@ -598,6 +623,8 @@ func intent(team: int, kind: String, args: Array = []) -> void:
 		"pause":
 			if args.size() == 1 and args[0] is bool:
 				request_pause(team, args[0])
+		"roll":
+			request_roll(team)
 
 ## Whether `team` may give orders right now; explains why not if it can't.
 func _can_act(team: int) -> bool:
@@ -608,6 +635,9 @@ func _can_act(team: int) -> bool:
 		return false
 	if paused:
 		announce(team, "The game is paused.")
+		return false
+	if rolling:
+		announce(team, _roll_status(team))
 		return false
 	if not duel.is_empty():
 		announce(team, "Finish the sword fight first.")
@@ -715,6 +745,99 @@ func request_dig(team: int) -> void:
 ## End of turn. Alone, everyone rests and goes again. With rivals the next
 ## crew still on the island takes its turn, and THEY rest: energy equal to
 ## stamina, capped at 100. The turn number goes up once every crew has moved.
+# --- the dice roll for who moves first -----------------------------------------
+
+## Opens the game with the dice roll: every crew with anyone ashore rolls.
+## Whoever runs the game calls it, before anyone moves.
+func start_roll() -> void:
+	if not is_authority or not two_teams:
+		return
+	rolling = true
+	rolls = {}
+	roll_wait = _teams().filter(func(t: int) -> bool: return not _members(t).is_empty())
+	roll_text = ""
+	_roll_clock = 0.0
+	_roll_show = -1.0
+	announce()
+	dice_changed.emit()
+
+## `team` clicked its die.
+func request_roll(team: int) -> void:
+	if not rolling or not roll_wait.has(team) or not started or paused:
+		return
+	_roll(team)
+
+func _roll(team: int) -> void:
+	rolls[team] = rng.randi_range(1, 6)
+	roll_wait.erase(team)
+	if roll_wait.is_empty():
+		_settle_roll()
+	announce()
+	dice_changed.emit()
+
+## Everyone has rolled: the highest moves first, or those level roll again.
+func _settle_roll() -> void:
+	var best := 0
+	for t in rolls:
+		best = maxi(best, int(rolls[t]))
+	var top: Array = []
+	for t in _teams():
+		if int(rolls.get(t, 0)) == best:
+			top.append(t)
+	if top.size() > 1:
+		roll_wait = top.duplicate()
+		_roll_clock = 0.0
+		roll_text = "%s both rolled %d: roll again!" % [_and_list(top), best] if top.size() == 2 else "%s all rolled %d: roll again!" % [_and_list(top), best]
+		return
+	first_team = int(top[0])
+	current_team = first_team
+	_hotseat_view = current_team if is_person(current_team) else _hotseat_view
+	roll_text = "The %s rolled %d and move first!" % [TEAM_NAMES[first_team], best]
+	_roll_show = ROLL_SHOW
+
+## "The NAVS and the Pirates"
+func _and_list(teams: Array) -> String:
+	var names: Array = teams.map(func(t: int) -> String: return "the " + TEAM_NAMES[t])
+	var text: String = ", ".join(names.slice(0, names.size() - 1)) + " and " + names[-1] if names.size() > 1 else names[0]
+	return text.left(1).to_upper() + text.substr(1)
+
+func _tick_roll(delta: float) -> void:
+	if _roll_show > 0.0:
+		_roll_show -= delta
+		if _roll_show <= 0.0:
+			_end_roll()
+		return
+	_roll_clock += delta
+	for t in roll_wait.duplicate():
+		if is_computer(t) and _roll_clock >= ROLL_COMPUTER:
+			_roll(t)
+			return
+	if _roll_clock >= ROLL_WAIT:
+		for t in roll_wait.duplicate():
+			if rolling and _roll_show < 0.0:
+				_roll(t)
+
+## The roll is settled and shown: the first turn begins.
+func _end_roll() -> void:
+	rolling = false
+	_roll_show = -1.0
+	_refresh_vision()
+	fog_changed.emit()
+	turn_changed.emit()
+	_sfx(AudioManifest.YOUR_TURN, current_team)
+	reset_turn_clock() # the winner's turn starts its clock afresh
+	announce()
+	dice_changed.emit()
+
+func _roll_status(t: int) -> String:
+	if roll_wait.is_empty():
+		return roll_text
+	var before := roll_text + " " if roll_text != "" else ""
+	if roll_wait.has(t):
+		return before + "Roll your die: the highest roll moves first."
+	var who := _and_list(roll_wait)
+	return before + "Waiting for %s to roll..." % (who.left(1).to_lower() + who.substr(1))
+
 func request_end_turn(team: int) -> void:
 	if not _can_act(team):
 		return
@@ -780,14 +903,70 @@ func _round_pos(team: int) -> int:
 
 # --- pausing and saving ------------------------------------------------------
 
-## Online pause: either side may pause, either may resume.
+## Online pause. A player pauses the game for everyone, and it stays paused
+## until they resume it, or until every other player has voted to carry on.
+## Asked by another player: on = false votes to resume, on = true takes the
+## vote back. The computer's crews have no say.
 func request_pause(team: int, on: bool) -> void:
-	if won or paused == on or paused_by == HELD:
+	if won or paused_by == HELD or not is_person(team):
 		return
-	paused = on
-	paused_by = team if on else -1
+	if not paused:
+		if not on:
+			return
+		paused = true
+		paused_by = team
+		resume_votes = []
+	elif team == paused_by:
+		if on:
+			return
+		end_pause()
+		return
+	elif on:
+		resume_votes.erase(team)
+	elif not resume_votes.has(team):
+		resume_votes.append(team)
+	if not _check_pause():
+		_pause_status()
+
+## The other players who must all vote before the game carries on without
+## the one who paused it: every crew a person sails with anyone ashore.
+func resume_voters() -> Array:
+	return alive_teams().filter(func(t: int) -> bool: return t != paused_by and is_person(t))
+
+## Ends a player's pause once everyone else has voted, or once nobody sails
+## the crew that paused (they left and the computer took over). True if it
+## ended.
+func _check_pause() -> bool:
+	if not paused or paused_by < 0:
+		return false
+	if not is_person(paused_by):
+		end_pause("The %s's player has gone, so the pause is over." % TEAM_NAMES[paused_by])
+		return true
+	var voters := resume_voters()
+	if not voters.is_empty() and voters.all(func(t: int) -> bool: return resume_votes.has(t)):
+		end_pause("Everyone else voted to carry on, so the game goes on.")
+		return true
+	return false
+
+## Ends a player's pause, saying `text` to everyone (or what each can do).
+func end_pause(text := "") -> void:
+	if not paused or paused_by == HELD:
+		return
+	paused = false
+	paused_by = -1
+	resume_votes = []
+	announce(-1, text)
+
+func _pause_status() -> void:
+	var voters := resume_voters()
+	var votes := resume_votes.filter(func(t: int) -> bool: return voters.has(t)).size()
 	for t in _teams():
-		status[t] = ("Paused by the %s. Open the menu (Esc) to resume." % TEAM_NAMES[team]) if on else _default_status(t)
+		if t == paused_by:
+			status[t] = "You paused the game. Open the menu (Esc) to resume." if votes == 0 \
+				else "You paused the game. %d of %d other players want to carry on. Open the menu (Esc) to resume." % [votes, voters.size()]
+		else:
+			status[t] = "Paused by the %s. Everyone else can vote to carry on in the menu (Esc): %d of %d so far." \
+				% [TEAM_NAMES[paused_by], votes, voters.size()]
 	status_changed.emit(status[viewer_team()])
 	_mark()
 
@@ -825,7 +1004,7 @@ func save_state() -> Dictionary:
 		"found": found_x.map(func(f: Dictionary) -> Array: return f.keys()),
 		"spotted": spotted_flags.map(func(f: Dictionary) -> Array: return f.keys().map(func(m: Vector2i) -> Array: return [m, f[m]])),
 		"delivered": delivered, "turn": turn, "cur": current_team, "act": act, "first": first_team,
-		"view": _hotseat_view, "revealed": fog, "goal": {"goal": goal, "captive": captive_id, "guards": guards.keys(), "posts": _posts_list(),
+		"view": _hotseat_view, "revealed": fog, "roll": _roll_state(), "goal": {"goal": goal, "captive": captive_id, "guards": guards.keys(), "posts": _posts_list(),
 			"outpost": outpost, "pen": pen, "gate": pen_gate, "spot": chart_spot,
 			"marker": chart_marker, "carrier": chart_carrier, "dropped": chart_dropped,
 			"fort": fort, "fort_gate": fort_gate, "fort_chests": fort_chests}}
@@ -899,6 +1078,7 @@ func load_state(d: Dictionary) -> void:
 		fort_gate = g.get("fort_gate") if g.get("fort_gate") is Vector2i else Vector2i(-1, -1)
 		fort_chests = clampi(int(g.get("fort_chests", 0)), 0, 20) if fort.x >= 0 else 0
 		chests_total = _base_chests + fort_chests
+	_set_roll(d.get("roll", {}))
 	_hotseat_view = clampi(int(d.get("view", current_team)), 0, team_count - 1)
 	if is_person(current_team):
 		_hotseat_view = current_team
@@ -944,7 +1124,7 @@ func reset_turn_clock() -> void:
 ## at 30 and 10 seconds. It waits while the crews come ashore, while paused,
 ## and behind a shared computer's hand-over screen.
 func _tick_clock(delta: float) -> void:
-	if not is_authority or turn_clock < 0.0 or won or not started or paused or clock_hold:
+	if not is_authority or turn_clock < 0.0 or won or not started or paused or clock_hold or rolling:
 		return
 	if not is_person(current_team):
 		turn_clock = -1.0
@@ -1871,8 +2051,22 @@ func take_back(team: int) -> void:
 func hold(on: bool, text := "") -> void:
 	if won:
 		return
+	if on and paused and paused_by >= 0:
+		_pause_before = paused_by
+	if not on and paused_by != HELD:
+		return
 	paused = on
 	paused_by = HELD if on else -1
+	if not on and _pause_before >= 0 and is_person(_pause_before):
+		# Back to the pause the hold interrupted (votes start again).
+		paused = true
+		paused_by = _pause_before
+		resume_votes = []
+		_pause_before = -1
+		_pause_status()
+		return
+	if not on:
+		_pause_before = -1
 	for t in _teams():
 		status[t] = (text if text != "" else "Waiting for a player to come back...") if on else _default_status(t)
 	status_changed.emit(status[viewer_team()])
@@ -1979,6 +2173,8 @@ func _default_status(t: int) -> String:
 		return "You Won!" + _replay_hint() if is_winner(t) else "The %s won.%s" % [side_name(maxi(winner, 0)), _replay_hint()]
 	if not started:
 		return "Waiting for everyone to come ashore..."
+	if rolling:
+		return _roll_status(t)
 	if two_teams and _members(t).is_empty():
 		return "Your crew has all been captured. The %s are moving." % TEAM_NAMES[current_team]
 	if not duel.is_empty():
@@ -2090,9 +2286,28 @@ func snapshot(team: int = PIRATES) -> Dictionary:
 		"started": started, "dug": dug_cells, "dropped": _drops(), "captures": captures, "duel": public_duel,
 		"status": status[team], "revealed": _pack(revealed[team]), "flags": flags_seen_by(team),
 		"seen": seen[team].keys(), "duel_seq": duel_seq, "duel_text": duel_text, "duel_teams": duel_teams,
-		"offer": offer, "paused": paused, "ctrl": ctrl, "sides": sides, "clock": turn_clock, "captains": refresh_captains(),
-		"tally": tally if won else [], "reason": win_reason,
+		"offer": offer, "paused": paused, "pb": paused_by, "pv": resume_votes, "ctrl": ctrl, "sides": sides, "clock": turn_clock, "captains": refresh_captains(),
+		"tally": tally if won else [], "reason": win_reason, "roll": _roll_state(),
 	}
+
+func _roll_state() -> Dictionary:
+	return {"on": rolling, "r": rolls, "w": roll_wait, "t": roll_text, "show": _roll_show}
+
+## Takes the dice roll from a save or a snapshot.
+func _set_roll(r: Variant) -> bool:
+	if not r is Dictionary:
+		r = {}
+	var before := [rolling, rolls, roll_wait, roll_text]
+	rolling = bool(r.get("on", false))
+	rolls = {}
+	if r.get("r") is Dictionary:
+		for t in r.r:
+			if (t is int) and t >= 0 and t < team_count:
+				rolls[t] = clampi(int(r.r[t]), 1, 6)
+	roll_wait = (r.get("w") if r.get("w") is Array else []).filter(func(t: Variant) -> bool: return t is int and t >= 0 and t < team_count)
+	roll_text = str(r.get("t", "")).left(200)
+	_roll_show = float(r.get("show", -1.0)) if (r.get("show") is float or r.get("show") is int) else -1.0
+	return before != [rolling, rolls, roll_wait, roll_text]
 
 # --- networking (guest side) -----------------------------------------------
 
@@ -2160,6 +2375,9 @@ func apply_state(s: Dictionary) -> void:
 	var old_offer := offer
 	offer = s.get("offer", {})
 	paused = bool(s.get("paused", false))
+	paused_by = int(s.get("pb", -1)) if s.get("pb", -1) is int else -1
+	var pv: Variant = s.get("pv", [])
+	resume_votes = (pv as Array).filter(func(v: Variant) -> bool: return v is int) if pv is Array else []
 	var t: Array = s.get("tally", [])
 	if t.size() == characters.size():
 		tally = t
@@ -2173,6 +2391,7 @@ func apply_state(s: Dictionary) -> void:
 	seen[me] = spotted
 	var seq := int(s.get("duel_seq", 0))
 	duel_teams = s.get("duel_teams", [])
+	var roll_moved := _set_roll(s.get("roll", {}))
 
 	fog_changed.emit()
 	path_changed.emit()
@@ -2186,6 +2405,8 @@ func apply_state(s: Dictionary) -> void:
 		duel_changed.emit()
 	if old_offer != offer:
 		offer_changed.emit()
+	if roll_moved:
+		dice_changed.emit()
 	if seq != duel_seq:
 		duel_seq = seq
 		duel_text = str(s.get("duel_text", ""))

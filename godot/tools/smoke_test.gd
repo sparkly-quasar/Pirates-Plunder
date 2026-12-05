@@ -12,6 +12,7 @@ func _ready() -> void:
 	GameConfig.crew_path = "user://smoke_test_crew.cfg"
 	GameConfig.save_path = "user://smoke_test_save.cfg"
 	GameConfig.crew = []
+	GameConfig.dice = false # the checks below expect the usual first crew; _test_dice rolls
 	_test_scripts_compile()
 	_test_island_generation()
 	_test_team_makeup()
@@ -245,6 +246,10 @@ func _ready() -> void:
 	await _test_coaching_screen()
 	_test_window_size()
 	await _test_check_for_updates()
+	await _test_kept_crews()
+	await _test_dice()
+	await _test_hide_scores()
+	await _test_desktop_camera()
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(GameConfig.crew_path))
 	GameConfig.delete_save()
 
@@ -1115,7 +1120,9 @@ func _test_save_and_pause() -> void:
 	again.queue_free()
 	GameConfig.mode = mode_before
 
-	# Online pause: either side pauses, nothing moves, either resumes.
+	# Online pause: a player pauses, nothing moves, and the other player's vote
+	# is enough to carry on when there are only two.
+	game.ctrl[Character.Team.PIRATES] = GameConfig.Ctrl.FRIEND
 	game.request_pause(Character.Team.PIRATES, true)
 	var scout: Character = game.characters[0]
 	game.request_select(N, scout.cell)
@@ -1125,8 +1132,53 @@ func _test_save_and_pause() -> void:
 	_check(game.current_team == N, "paused: the turn can't be ended")
 	game.intent(N, "pause", [false])
 	game.request_move_order(N, _free_near(game, g, scout.cell, 3))
-	_check(not game.paused and not scout.path.is_empty(), "resumed by the other side, and play goes on")
+	_check(not game.paused and not scout.path.is_empty(), "the other player votes to carry on, and play goes on")
 	_free_game(game)
+	_test_pause_vote()
+
+## A pause holds until whoever paused resumes it, or every other player votes.
+func _test_pause_vote() -> void:
+	var H := GameConfig.Ctrl.HUMAN
+	var F := GameConfig.Ctrl.FRIEND
+	var C := GameConfig.Ctrl.COMPUTER
+	var game := _crews_game(4, 2, [H, F, F, C])
+	game.request_pause(3, true)
+	_check(not game.paused, "pause vote: the computer's crews can't pause")
+	game.request_pause(1, true)
+	_check(game.paused and game.paused_by == 1, "pause vote: the Pirates pause the game")
+	_check(game.resume_voters() == [0, 2], "pause vote: the NAVS and Corsairs (the players) have a say, the computer doesn't")
+	game.request_pause(3, false)
+	_check(game.paused, "pause vote: the computer can't resume it")
+	_check(GameMenu.pause_text(game, 0) == "Vote to Carry On (0 of 2 so far)" and not GameMenu.pause_wish(game, 0),
+		"pause vote: the NAVS' menu offers a vote: %s" % GameMenu.pause_text(game, 0))
+	game.request_pause(0, false)
+	_check(game.paused and game.resume_votes == [0] and game.status[1].contains("1 of 2"),
+		"pause vote: one vote isn't enough: %s" % game.status[1])
+	_check(GameMenu.pause_text(game, 0) == "Take Back My Vote to Carry On" and GameMenu.pause_wish(game, 0),
+		"pause vote: and the NAVS can take theirs back")
+	game.request_pause(0, true)
+	_check(game.paused and game.resume_votes.is_empty(), "pause vote: taken back")
+	var snap := game.snapshot(2)
+	_check(int(snap.get("pb", -1)) == 1 and snap.has("pv"), "pause vote: snapshots say who paused and who voted")
+	game.request_pause(0, false)
+	game.request_pause(2, false)
+	_check(not game.paused and game.status[1].contains("Everyone else voted"), "pause vote: everyone else votes, and the game goes on: %s" % game.status[1])
+	game.request_pause(1, true)
+	_check(GameMenu.pause_text(game, 1) == "Resume the Game", "pause vote: whoever paused can resume it themselves")
+	game.request_pause(1, false)
+	_check(not game.paused, "pause vote: and does")
+	game.request_pause(2, true)
+	game.hold(true, "Waiting for Ann...")
+	_check(game.paused_by == GameServer.HELD and GameMenu.pause_text(game, 2) == "Waiting for a Player to Come Back",
+		"pause vote: a dropped connection holds the game over the pause")
+	game.request_pause(2, false)
+	_check(game.paused_by == GameServer.HELD, "pause vote: nobody can lift a hold")
+	game.hold(false)
+	_check(game.paused and game.paused_by == 2, "pause vote: once they're back, the Corsairs' pause is still on")
+	game.ctrl[2] = C
+	game._check_pause()
+	_check(not game.paused, "pause vote: a pause ends when its player leaves and the computer takes over")
+	_free_crews_game(game)
 
 ## The campaign: fifteen fixed islands, progress on disk, Vega held captive
 ## and freed, the Star Chart, rival drilling, and the Golden Rooster.
@@ -2315,6 +2367,11 @@ func _test_check_for_updates() -> void:
 	var text: String = SB.up_to_date_text([a, c], "0.12.0")
 	_check(text.begins_with("You're up to date: you have version 0.12.0, the same as homeserver.") and text.contains("old (0.10.1)"),
 		"updates: up to date, naming the same and the older servers: %s" % text)
+	var stopped: String = SB.no_answer_text(ServerFinder.peers_from_status(JSON.stringify({"BackendState": "Stopped"})).note)
+	_check(stopped.contains("switched off on this computer") and stopped.contains("Switch it on"),
+		"updates: with Tailscale stopped, Check for Updates says so: %s" % stopped)
+	_check(SB.no_answer_text("notfound").contains("isn't installed") and SB.no_answer_text("").contains("shared that machine"),
+		"updates: no answer without Tailscale, or with it running, is said so")
 	var browser: Control = load("res://scenes/ServerBrowser.tscn").instantiate()
 	browser.set("scan_tailnet", false)
 	add_child(browser)
@@ -2323,6 +2380,418 @@ func _test_check_for_updates() -> void:
 	browser.queue_free()
 	Net.leave()
 	await _frames(2)
+
+## Multiplayer games open with a dice roll for who moves first.
+func _test_dice() -> void:
+	var g := TerrainGrid.new(777)
+	var people: Array[Character] = []
+	for team in [0, 1]:
+		var spots := g.landing_cells(g.ships[team], 3)
+		for i in 3:
+			var c := Character.new()
+			add_child(c)
+			c.setup(spots[i], CharacterStats.make(CharacterStats.Kind.FIGHTER, "D%d-%d" % [team, i]), team)
+			people.append(c)
+	var duo := GameServer.new()
+	duo.mode = GameConfig.Mode.HOTSEAT
+	add_child(duo)
+	duo.setup(g, people)
+	duo.rng.seed = 99
+	duo.start_roll()
+	_check(duo.rolling and duo.roll_wait == [0, 1], "dice: the game opens with every crew to roll")
+	var before := people[0].cell
+	duo.request_select(0, people[0].cell)
+	duo.request_move_order(0, before + Vector2i(1, 0))
+	duo.request_end_turn(0)
+	_check(people[0].path.is_empty() and duo.rolling and duo.status[0].contains("Roll your die"), "dice: nobody moves until it's rolled (%s)" % duo.status[0])
+	duo.intent(1, "roll")
+	_check(duo.rolls.has(1) and int(duo.rolls[1]) >= 1 and int(duo.rolls[1]) <= 6 and duo.roll_wait == [0], "dice: a crew clicks its die and it's rolled, 1 to 6")
+	duo.intent(1, "roll")
+	_check(duo.roll_wait == [0], "dice: and only once")
+	_check(duo.status[1].contains("Waiting for the NAVS to roll"), "dice: the others wait for them (%s)" % duo.status[1])
+	# A tie at the top rolls again.
+	duo.rolls = {0: 4, 1: 4}
+	duo.roll_wait = []
+	duo._settle_roll()
+	_check(duo.roll_wait == [0, 1] and duo.rolling and duo.roll_text == "The NAVS and the Pirates both rolled 4: roll again!",
+		"dice: crews level at the top roll again (%s)" % duo.roll_text)
+	for i in 20:
+		for t in duo.roll_wait.duplicate():
+			duo.intent(t, "roll")
+		if duo.roll_wait.is_empty():
+			break
+	var best := 0 if int(duo.rolls[0]) > int(duo.rolls[1]) else 1
+	_check(duo.roll_wait.is_empty() and duo.first_team == best and duo.current_team == best and duo.roll_text.contains("move first"),
+		"dice: the highest roll moves first (%s)" % duo.roll_text)
+	var snap: Dictionary = duo.snapshot(1).roll
+	var mirror := GameServer.new()
+	mirror.team_count = 2
+	mirror._set_roll(snap)
+	_check(mirror.rolling and mirror.rolls == duo.rolls and mirror.roll_text == duo.roll_text, "dice: a guest sees the same roll")
+	duo._tick_roll(GameServer.ROLL_SHOW + 0.1)
+	_check(not duo.rolling and duo.current_team == best, "dice: after showing it, the first turn begins")
+	duo.request_select(best, people[best * 3].cell)
+	duo.request_move_order(best, people[best * 3].cell + Vector2i(0, 1))
+	_check(duo._can_act(best), "dice: and the winner can give orders")
+	# Nobody rolls: after a while it's rolled for them. The computer rolls by itself.
+	duo.start_roll()
+	duo._tick_roll(GameServer.ROLL_WAIT + 0.1)
+	_check(duo.rolls.size() == 2 and (duo.roll_wait.is_empty() or duo.roll_wait.size() == 2), "dice: rolled for anyone who doesn't, after %ds" % int(GameServer.ROLL_WAIT))
+	duo.ctrl = [GameConfig.Ctrl.HUMAN, GameConfig.Ctrl.COMPUTER]
+	duo.start_roll()
+	duo._tick_roll(GameServer.ROLL_COMPUTER + 0.1)
+	_check(duo.rolls.has(1) and not duo.rolls.has(0), "dice: the computer's crew rolls by itself")
+	_check(duo.save_state().roll.on, "dice: a game saved mid-roll keeps it")
+	# A tired landing follows the roll: whoever rolled second waits a round to rest.
+	duo.ctrl = [GameConfig.Ctrl.HUMAN, GameConfig.Ctrl.HUMAN]
+	duo.turn = 1
+	duo.land_tired()
+	duo.start_roll()
+	duo.rolls = {0: 2, 1: 5}
+	duo.roll_wait = []
+	duo._settle_roll()
+	duo._tick_roll(GameServer.ROLL_SHOW + 0.1)
+	var navs_c: Character = duo._members(0)[0]
+	var navs_landed := navs_c.energy
+	duo._pass_turn(1)
+	_check(duo.current_team == 0 and duo.turn == 1 and is_equal_approx(navs_c.energy, navs_landed),
+		"dice: the Pirates rolled first, so the NAVS don't rest before their first move")
+	var pirate_d: Character = duo._members(1)[0]
+	var pirate_was := pirate_d.energy
+	duo._pass_turn(0)
+	_check(duo.current_team == 1 and duo.turn == 2 and pirate_d.energy > pirate_was,
+		"dice: the second round starts with the Pirates again, rested")
+	duo.queue_free()
+	for c in people:
+		c.queue_free()
+	# Which games roll.
+	GameConfig.dice = true
+	GameConfig.reset()
+	for pair in [[GameConfig.Mode.HOTSEAT, true], [GameConfig.Mode.HOST, true], [GameConfig.Mode.SERVER, true],
+			[GameConfig.Mode.GUEST, false], [GameConfig.Mode.COMPUTER, false], [GameConfig.Mode.SOLO, false]]:
+		GameConfig.mode = pair[0]
+		_check(GameConfig.dice_start() == pair[1], "dice: %s %s" % [GameConfig.Mode.keys()[pair[0]], "rolls" if pair[1] else "doesn't roll (the host or nobody does)"])
+	# Two players at one computer, in the real game: the dice panel, a Roll each.
+	GameConfig.reset()
+	GameConfig.mode = GameConfig.Mode.HOTSEAT
+	GameConfig.new_match()
+	GameConfig.length = TerrainGrid.Length.SHORT
+	GameConfig.island_seed = 4242
+	GameConfig.configured = true
+	var main: Node2D = load("res://scenes/Main.tscn").instantiate()
+	add_child(main)
+	await _frames(3)
+	var panel: DicePanel = main.dice_panel
+	_check(main.server.rolling and panel.visible and not main.curtain_up, "dice: the game opens on the dice, nothing hidden yet")
+	_check(_button_texts(panel).count("Roll") == 2, "dice: both players at this computer get a Roll button")
+	(panel.find_child("Roll0", true, false) as Button).pressed.emit()
+	await _frames(1)
+	_check(not (panel.find_child("Roll0", true, false) as Button).visible and main.server.rolls.has(0), "dice: the NAVS rolled; their button goes")
+	for i in 20:
+		for t in main.server.roll_wait.duplicate():
+			main.server.intent(t, "roll")
+		if main.server.roll_wait.is_empty():
+			break
+	var text_label: Label = panel.find_child("RollText", true, false)
+	_check(text_label.text.contains("move first"), "dice: the panel says who moves first (%s)" % text_label.text)
+	await get_tree().create_timer(GameServer.ROLL_SHOW + 0.6).timeout
+	_check(not main.server.rolling and not panel.visible and main.server.current_team == main.server.first_team,
+		"dice: then the panel goes and the winner's turn starts")
+	_check(main.curtain_up == (main.server.first_team != 0), "dice: the hand-over screen comes up if the Pirates won the roll")
+	main.queue_free()
+	await _frames(2)
+	GameConfig.reset()
+	GameConfig.dice = false
+
+## On a computer the scoreboard (three or four crews) can be hidden, and the
+## game remembers that.
+func _test_hide_scores() -> void:
+	var cfg := ConfigFile.new()
+	cfg.load("user://settings.cfg")
+	var had: bool = cfg.has_section_key("display", "hide_scores")
+	var was: Variant = cfg.get_value("display", "hide_scores", false)
+	cfg.set_value("display", "hide_scores", false)
+	cfg.save("user://settings.cfg")
+	GameConfig.reset()
+	GameConfig.mode = GameConfig.Mode.HOTSEAT
+	GameConfig.team_count = 3
+	GameConfig.new_match()
+	GameConfig.length = TerrainGrid.Length.SHORT
+	GameConfig.island_seed = 4242
+	GameConfig.configured = true
+	var main: Node2D = load("res://scenes/Main.tscn").instantiate()
+	add_child(main)
+	await _frames(3)
+	var toggle: Button = main.score_toggle
+	_check(toggle != null and toggle.visible and toggle.text == "Hide Scores" and main.score_panel.visible,
+		"scores: three crews show the scoreboard, with a Hide Scores button")
+	_check(toggle.position.x + toggle.size.x <= main.menu_button.position.x, "scores: the button sits left of Menu")
+	toggle.pressed.emit()
+	await _frames(1)
+	_check(not main.score_panel.visible and toggle.text == "Show Scores", "scores: hidden, and the button offers to show them")
+	main.controller.action("scores")
+	await _frames(1)
+	_check(main.score_panel.visible and toggle.text == "Hide Scores", "scores: S shows them again")
+	main.controller.action("scores")
+	main.queue_free()
+	await _frames(2)
+	main = load("res://scenes/Main.tscn").instantiate()
+	add_child(main)
+	await _frames(3)
+	_check(not main.score_panel.visible and main.score_toggle.text == "Show Scores", "scores: the next game remembers they're hidden")
+	main.queue_free()
+	await _frames(2)
+	cfg = ConfigFile.new()
+	cfg.load("user://settings.cfg")
+	if had:
+		cfg.set_value("display", "hide_scores", was)
+	else:
+		cfg.erase_section_key("display", "hide_scores")
+	cfg.save("user://settings.cfg")
+	GameConfig.reset()
+
+## On a computer: zoom with the wheel, a trackpad (pinch, or two fingers up
+## and down) or + and -; edge scrolling in full screen; and the camera goes
+## to a fight when one of yours is attacked on someone else's turn.
+func _test_desktop_camera() -> void:
+	GameConfig.reset()
+	GameConfig.mode = GameConfig.Mode.COMPUTER
+	GameConfig.length = TerrainGrid.Length.SHORT
+	GameConfig.island_seed = 4242
+	GameConfig.configured = true
+	var main: Node2D = load("res://scenes/Main.tscn").instantiate()
+	add_child(main)
+	await _frames(3)
+	var cam: Camera2D = main.camera
+	var vp := get_viewport()
+	var mid := vp.get_visible_rect().size / 2.0
+	var wheel := InputEventMouseButton.new()
+	wheel.button_index = MOUSE_BUTTON_WHEEL_UP
+	wheel.pressed = true
+	wheel.position = mid
+	var pinch := InputEventMagnifyGesture.new()
+	pinch.factor = 1.2
+	pinch.position = mid
+	var fingers := InputEventPanGesture.new()
+	fingers.delta = Vector2(0, -2)
+	fingers.position = mid
+	var plus := InputEventKey.new()
+	plus.keycode = KEY_EQUAL
+	plus.pressed = true
+	for c in [["the mouse wheel", wheel, 1.15], ["a pinch on a trackpad", pinch, 1.2],
+			["two fingers up on a trackpad", fingers, 1.15], ["the + key", plus, 1.25]]:
+		cam.zoom = Vector2(1.0, 1.0)
+		vp.push_input(c[1])
+		await _frames(1)
+		_check(is_equal_approx(cam.zoom.x, c[2]), "camera: %s zooms in (%.2f)" % [c[0], cam.zoom.x])
+	var minus := InputEventKey.new()
+	minus.keycode = KEY_MINUS
+	minus.pressed = true
+	vp.push_input(minus)
+	await _frames(1)
+	_check(is_equal_approx(cam.zoom.x, 1.0), "camera: and the - key zooms out (%.2f)" % cam.zoom.x)
+
+	var E := PlayerController.EDGE
+	_check(PlayerController.edge_dir_at(Vector2i(0, 500), Vector2i(1920, 1080)) == Vector2(-1, 0)
+		and PlayerController.edge_dir_at(Vector2i(1919, E - 1), Vector2i(1920, 1080)) == Vector2(1, -1)
+		and PlayerController.edge_dir_at(Vector2i(900, 1079), Vector2i(1920, 1080)) == Vector2(0, 1),
+		"camera: the cursor at an edge of the screen scrolls that way")
+	_check(PlayerController.edge_dir_at(Vector2i(960, 540), Vector2i(1920, 1080)) == Vector2.ZERO
+		and PlayerController.edge_dir_at(Vector2i(-5, 500), Vector2i(1920, 1080)) == Vector2.ZERO,
+		"camera: not away from the edges, nor with the cursor on another screen")
+	_check(main.controller.edge_direction() == Vector2.ZERO, "camera: no edge scrolling in a window (only in full screen)")
+
+	# A pirate attacks one of ours on their turn: the camera goes to the fight.
+	var g: GameServer = main.server
+	var nav: Character = g.characters.filter(func(c: Character) -> bool: return c.team == 0)[0]
+	var pirate: Character = g.characters.filter(func(c: Character) -> bool: return c.team == 1)[0]
+	main.look_at_world(Vector2.ZERO)
+	var away := cam.position
+	g.duel = {"a": pirate.id, "d": nav.id, "ac": -1, "dc": -1, "t": 0.0}
+	g.duel_changed.emit()
+	var at := cam.position
+	main.look_at_world((nav.position + pirate.position) / 2.0)
+	_check(at != away and at == cam.position, "camera: attacked, the camera goes to the fight")
+	main.look_at_world(Vector2.ZERO)
+	g.duel_changed.emit()
+	_check(cam.position == away, "camera: once: you can still look elsewhere during the fight")
+	g.duel = {"a": nav.id, "d": pirate.id, "ac": -1, "dc": -1, "t": 0.0}
+	g.duel_changed.emit()
+	_check(cam.position == away, "camera: attacking yourself, it stays where you put it")
+	g.duel = {}
+	g.duel_changed.emit()
+	main.queue_free()
+	await _frames(2)
+	GameConfig.reset()
+
+## Your crew kept on a server, to fetch on another device: crew codes, the
+## checks on a crew from elsewhere, the server's store, and the panel on the
+## server list (its answers fed in by hand; tools/crew_test.sh does it for real).
+func _test_kept_crews() -> void:
+	var paths := [GameConfig.player_path, GameConfig.crew_backup_path, Campaign.path, GameConfig.crew]
+	GameConfig.player_path = "user://smoke_test_player.cfg"
+	GameConfig.crew_backup_path = "user://smoke_test_crew_backup.cfg"
+	Campaign.path = "user://smoke_test_kept_campaign.cfg"
+	for p in [GameConfig.player_path, GameConfig.crew_backup_path, Campaign.path]:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(p))
+	GameConfig.set("_crew_code", "")
+
+	# Codes.
+	var code := GameConfig.crew_code()
+	_check(code.length() == GameConfig.CODE_LENGTH and GameConfig.normalize_code(code) == code,
+		"kept crews: a device gets a crew code of 12 letters and digits (%s)" % code)
+	GameConfig.set("_crew_code", "")
+	_check(GameConfig.crew_code() == code, "kept crews: the code is kept on disk")
+	_check(GameConfig.new_code() != GameConfig.new_code(), "kept crews: codes are random")
+	_check(GameConfig.normalize_code(" abcd-efgh-jkmn ") == "ABCDEFGHJKMN" and GameConfig.normalize_code("OIL0-0000-0000") == "011000000000",
+		"kept crews: a code is read in any case, with dashes, O as 0 and I or L as 1")
+	_check(GameConfig.normalize_code("ABCD-EFGH-JKM") == "" and GameConfig.normalize_code("ABCD-EFGH-JKM!") == "" and GameConfig.normalize_code("") == "",
+		"kept crews: anything else isn't a code")
+	_check(GameConfig.show_code("ABCDEFGHJKMN") == "ABCD-EFGH-JKMN", "kept crews: a code is shown in threes of four")
+	_check(not GameConfig.set_crew_code("nope") and GameConfig.crew_code() == code, "kept crews: a wrong code isn't taken")
+	var login := GameConfig.code_for("Elle", "parrots!")
+	_check(login != "" and GameConfig.normalize_code(login) == login and login == GameConfig.code_for(" elle ", "parrots!"),
+		"kept crews: a name and password make a crew code, the same on every device (the name in any case)")
+	_check(login != GameConfig.code_for("Elle", "Parrots!") and login != GameConfig.code_for("Ella", "parrots!"),
+		"kept crews: another password or name makes another code")
+	_check(GameConfig.code_for("Elle", "short") == "" and GameConfig.code_for("", "parrots!") == "",
+		"kept crews: a password under 6 characters, or no name, makes none")
+
+	# A crew from elsewhere is checked.
+	var runner := CharacterStats.make(CharacterStats.Kind.RUNNER, "Quick").to_dict()
+	var edited := runner.duplicate()
+	edited.swordfighting = 99.0 # a Runner's sword stops at 40
+	edited.speed = 1000.0
+	edited.confidence = -5
+	edited.team_spirit = NAN
+	edited.name = "[b]Quick[/b] with a very long name"
+	var clean := CharacterStats.clean_saved(edited)
+	_check(clean.swordfighting == 40.0 and clean.speed == 100.0 and clean.confidence == 0.0 and clean.team_spirit == 20.0,
+		"kept crews: an edited sailor is brought back within the coaching caps (%s)" % str(clean))
+	_check(not str(clean.name).contains("[") and str(clean.name).length() <= GameConfig.MAX_NAME_LENGTH, "kept crews: names are cleaned (%s)" % clean.name)
+	_check(CharacterStats.clean_saved({"kind": 9, "name": "X"}).is_empty() and CharacterStats.clean_saved({"kind": 0, "name": ""}).is_empty()
+		and CharacterStats.clean_saved("a string").is_empty(), "kept crews: something that isn't a sailor is left out")
+	var vega := Campaign.make_vega().to_dict()
+	_check(CharacterStats.clean_saved(vega) == vega, "kept crews: Vega comes through as she is")
+	var many := []
+	for i in 80:
+		many.append(CharacterStats.make(CharacterStats.Kind.SCOUT, "S%d" % i).to_dict())
+	many.append(runner)
+	many.append(runner)
+	var bundle := GameConfig.clean_bundle({"crew": [runner, runner, "junk"], "campaign": {"won": [0, 1, 1, 99, -1], "captain": "yes",
+		"records": {"Quick": {"found": 3, "aboard": "x"}, "": {"found": 1}}}})
+	_check(bundle.crew.size() == 1 and bundle.campaign.won == [[0, 1], [], []] and bundle.campaign.captain == false
+		and bundle.campaign.records == {"Quick": {"found": 3, "aboard": 0, "captures": 0, "islands": 0}},
+		"kept crews: a crew's sailors and progress are checked (%s)" % str(bundle))
+	_check(GameConfig.clean_bundle({"crew": many}).crew.size() == GameConfig.KEEP_MAX_PEOPLE, "kept crews: at most 64 sailors")
+	_check(GameConfig.bundle_empty(GameConfig.clean_bundle({})) and not GameConfig.bundle_empty(bundle), "kept crews: an empty crew is seen as empty")
+	_check(GameConfig.bundle_summary(bundle) == "1 sailor, 2 of %d campaign islands won" % Campaign.count(), "kept crews: a crew in a line: %s" % GameConfig.bundle_summary(bundle))
+
+	# The server's store.
+	var store: RefCounted = load("res://scripts/crew_store.gd").new()
+	var folder := "user://smoke_test_crews"
+	var dir := DirAccess.open(ProjectSettings.globalize_path("user://"))
+	if dir.dir_exists("smoke_test_crews"):
+		for f in DirAccess.get_files_at(ProjectSettings.globalize_path(folder)):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(folder.path_join(f)))
+	_check(store.open(folder, 365.0) == OK and store.count() == 0, "kept crews: a server opens its crews folder")
+	var now := 1_800_000_000.0
+	_check(store.put(code, {"crew": [runner], "campaign": {"won": [0]}}, "Elle", now).is_empty(), "kept crews: a server keeps a crew")
+	var files := DirAccess.get_files_at(ProjectSettings.globalize_path(folder))
+	_check(files.size() == 1 and not files[0].contains(code), "kept crews: under a hash, never the code itself (%s)" % str(files))
+	var got: Dictionary = store.fetch(code, now + 5)
+	_check(got.crew == [CharacterStats.clean_saved(runner)] and got.campaign.won == [[0], [], []] and got.by == "Elle" and int(got.at) == int(now),
+		"kept crews: and hands it back under the same code (%s)" % str(got))
+	_check(store.fetch(GameConfig.new_code(), now).is_empty(), "kept crews: another code gets nothing")
+	_check(store.put(code, {"crew": []}, "Elle", now).has("why"), "kept crews: an empty crew isn't kept")
+	var huge := {"crew": many, "campaign": {"records": {}}}
+	for i in 2000:
+		huge.campaign.records["n%d" % i] = {"found": i}
+	_check(store.put(code, huge, "Elle", now).has("why") and store.fetch(code, now).crew.size() == 1, "kept crews: one too big isn't kept, and the old one stays")
+	var reopened: RefCounted = load("res://scripts/crew_store.gd").new()
+	reopened.open(folder, 365.0)
+	_check(reopened.count() == 1, "kept crews: still there when the server restarts")
+	store.prune(now + 366.0 * 86400.0)
+	_check(store.count() == 0 and DirAccess.get_files_at(ProjectSettings.globalize_path(folder)).is_empty(), "kept crews: one untouched for a year is let go")
+
+	# Taking one in, on a device that has its own.
+	GameConfig.crew = [CharacterStats.make(CharacterStats.Kind.DIGGER, "Mole").to_dict()]
+	Campaign.reset(true)
+	var other := {"crew": [runner, vega], "campaign": {"won": [0, 1, 2, 3, 4, 5, 6], "captain": false, "records": {}}}
+	GameConfig.take_bundle(other)
+	_check(GameConfig.crew.size() == 2 and GameConfig.crew[0].name == "Quick" and Campaign.won_count() == 7,
+		"kept crews: a fetched crew and its progress replace this device's")
+	var backup := ConfigFile.new()
+	_check(backup.load(GameConfig.crew_backup_path) == OK and backup.get_value("crew", "people", [])[0].name == "Mole",
+		"kept crews: the crew it replaced is kept on this device")
+	var saved_crew := ConfigFile.new()
+	_check(saved_crew.load(GameConfig.crew_path) == OK and saved_crew.get_value("crew", "people", []).size() == 2, "kept crews: and saved")
+	var SB: Script = load("res://scripts/server_browser.gd")
+	_check(SB.same_crew(GameConfig.crew_bundle(), other) and not SB.same_crew(GameConfig.crew_bundle(), {"crew": [runner]}),
+		"kept crews: the same crew is seen as the same")
+
+	# The panel on the server list.
+	ServerFinder.parse_reply(ServerFinder.make_reply({"game": "pirates-plunder", "state": "free", "keep": true}))
+	_check(ServerFinder.parse_reply(ServerFinder.make_reply({"game": "pirates-plunder", "state": "free", "keep": true})).keep == true
+		and ServerFinder.parse_reply(ServerFinder.make_reply({"game": "pirates-plunder", "state": "free"})).keep == false,
+		"kept crews: the server list hears which servers keep crews")
+	var browser: Control = load("res://scenes/ServerBrowser.tscn").instantiate()
+	browser.set("scan_tailnet", false)
+	add_child(browser)
+	await _frames(2)
+	var srv := {"name": "isaac", "machine": "isaac", "address": "127.0.0.1:1", "v": GameConfig.version(), "state": "free", "keep": true,
+		"leader": "", "taken": 0, "open": 0, "crews": 2, "people": 0, "mine": [], "players": [], "back": [], "lobby": "players",
+		"length": 1, "partner": -1, "most": 4, "defaults": {}}
+	browser.set("_crew_server", srv)
+	browser.crew_panel.visible = true
+	browser.set("_crew_busy", true)
+	browser.set("_busy", true)
+	var theirs := {"crew": [CharacterStats.make(CharacterStats.Kind.SWORDSMAN, "Blade").to_dict()], "campaign": {"won": [0]}, "at": int(Time.get_unix_time_from_system()), "by": "Elle"}
+	browser.call("_on_crew_answered", 1, {"ok": true, "op": "get", "kept": theirs})
+	await _frames(2)
+	var line: Label = browser.find_child("KeptLine", true, false)
+	_check(line != null and line.text.begins_with("Kept here: 1 sailor, 1 of") and line.text.contains("today") and line.text.contains("by Elle"),
+		"kept crews: the panel says what the server keeps (%s)" % (line.text if line else "no line"))
+	var bring: Button = browser.find_child("BringHere", true, false)
+	var keep: Button = browser.find_child("KeepHere", true, false)
+	_check(bring != null and not bring.disabled and keep != null and not keep.disabled, "kept crews: it can be brought here, or this one kept there")
+	bring.pressed.emit()
+	await _frames(1)
+	_check(GameConfig.crew.size() == 2, "kept crews: bringing it over a crew trained here asks first")
+	_press(browser, "Click Again to Replace It")
+	await _frames(2)
+	_check(GameConfig.crew.size() == 1 and GameConfig.crew[0].name == "Blade" and Campaign.won_count() == 1,
+		"kept crews: the second click brings it")
+	var same_note: Array = browser.find_children("*", "Label", true, false).filter(func(l: Label) -> bool:
+		return l.text == "This device and the server have the same crew." and not l.is_queued_for_deletion())
+	_check(not same_note.is_empty() and (browser.find_child("BringHere", true, false) as Button).disabled,
+		"kept crews: then both are the same, and there's nothing to bring")
+	var edit: LineEdit = browser.find_child("CodeEdit", true, false)
+	edit.text = "not a code"
+	(browser.find_child("UseCode", true, false) as Button).pressed.emit()
+	await _frames(1)
+	_check(GameConfig.crew_code() == code and (browser.find_child("CrewNote", true, false) as Label).text.begins_with("That isn't a crew code"),
+		"kept crews: a mistyped code is refused")
+	(browser.find_child("CrewName", true, false) as LineEdit).text = "Elle"
+	(browser.find_child("CrewPassword", true, false) as LineEdit).text = "parrots!"
+	(browser.find_child("UseLogin", true, false) as Button).pressed.emit()
+	await _frames(1)
+	_check(GameConfig.crew_code() == login and (browser.find_child("CrewPassword", true, false) as LineEdit).secret,
+		"kept crews: Use These switches to the name and password's code (the password typed hidden)")
+	browser.call("_close_crew")
+	await _frames(2)
+	_check(not browser.crew_panel.visible, "kept crews: Close closes the panel")
+	browser.queue_free()
+	Net.leave()
+	await _frames(2)
+
+	# Put everything back.
+	GameConfig.player_path = paths[0]
+	GameConfig.crew_backup_path = paths[1]
+	Campaign.path = paths[2]
+	GameConfig.crew = paths[3]
+	GameConfig.save_crew()
+	GameConfig.set("_crew_code", "")
 
 func _test_window_size() -> void:
 	var W: Script = load("res://scripts/window_size.gd")

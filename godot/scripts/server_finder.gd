@@ -500,7 +500,8 @@ static func make_reply(info: Dictionary) -> PackedByteArray:
 ## v (version), p (protocol), id, name, port, state ("free", "setup" or
 ## "playing"), lobby ("players" or "always"), leader, crews, people (seats
 ## for players), taken, open, length, partner (2v2: the NAVS' partner, else
-## -1), mine (the asker's saved games there: [{id, s}]),
+## -1), mine (the asker's saved games there: [{id, s}]), keep (it keeps
+## players' crews for their other devices: Your Crew),
 ## players (names), back (fingerprints of players who may come back into
 ## their crew, see back_key()), most (the most crews a game there may have) and defaults
 ## ({crews, size, length, difficulty}, for a new game there).
@@ -537,6 +538,7 @@ static func parse_reply(packet: PackedByteArray) -> Dictionary:
 		"royale": _royale(data.get("royale")),
 		"turn": _turn(data.get("turn")),
 		"mine": _mine(data.get("mine")),
+		"keep": data.get("keep") is bool and data.keep,
 		"players": players,
 		"back": _keys(data.get("back")),
 		"most": most,

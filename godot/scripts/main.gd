@@ -34,10 +34,16 @@ var duel_buttons: HBoxContainer
 var _duel_side := -1 # which team the panel is currently asking
 
 var offer_panel: PanelContainer
+var dice_panel: DicePanel
 var offer_label: Label
 
 ## Three or four crews: who has how many chests aboard, and who's left.
 var score_panel: PanelContainer
+## On a computer (not the phone layout) the scoreboard can be hidden with a
+## button beside Menu or the S key; the choice is kept in settings.cfg.
+var score_toggle: Button
+var scores_hidden := false
+const SETTINGS_PATH := "user://settings.cfg"
 var score_label: RichTextLabel
 ## On a phone: the Scoreboard button beside Menu, and whether it has the
 ## scoreboard open (it starts folded away).
@@ -110,6 +116,8 @@ func _ready() -> void:
 		for t in server.team_count:
 			if server.is_computer(t):
 				_add_computer(t)
+		if GameConfig.dice_start() and not GameConfig.resumed:
+			server.start_roll() # who moves first: a dice roll
 
 	overlay_view = OverlayView.new()
 	overlay_view.server = server
@@ -165,7 +173,7 @@ func _ready() -> void:
 	_on_status("")
 	_refresh_scores()
 	fog_view.queue_redraw()
-	if mode == GameConfig.Mode.HOTSEAT and server.human_count() > 1 and server.viewer_team() != Character.Team.NAVS:
+	if mode == GameConfig.Mode.HOTSEAT and server.human_count() > 1 and server.viewer_team() != Character.Team.NAVS and not server.rolling:
 		_raise_curtain(server.viewer_team()) # someone other than the NAVS starts this game
 	if GameConfig.in_campaign():
 		var start := "%s\n%s" % [Campaign.heading(GameConfig.campaign_chapter), Campaign.goal_text(GameConfig.campaign_chapter)]
@@ -533,7 +541,7 @@ func _build_hud() -> void:
 	if server.two_teams:
 		controls_label.text = "Click one of yours, then a destination  |  click an enemy to attack  |  1 stand  2 run  3 crawl  |  SPACE dig  |  ENTER end turn  |  TAB next  |  ESC menu"
 	else:
-		controls_label.text = "Click a %s then a destination  |  1 stand  2 run  3 crawl  |  SPACE dig  |  ENTER end turn  |  TAB next  |  wheel zooms" % who.trim_suffix("S")
+		controls_label.text = "Click a %s then a destination  |  1 stand  2 run  3 crawl  |  SPACE dig  |  ENTER end turn  |  TAB next  |  wheel, pinch or +/- zooms" % who.trim_suffix("S")
 	layer.add_child(controls_label)
 
 	banner_label = _make_label(Vector2(0, 70), 26)
@@ -584,6 +592,10 @@ func _build_hud() -> void:
 	_build_decision_panel(layer, view)
 	_build_offer_panel(layer, view)
 	_build_scoreboard(layer, view)
+	dice_panel = DicePanel.new()
+	dice_panel.name = "DicePanel"
+	layer.add_child(dice_panel)
+	dice_panel.setup(server)
 
 	menu_button = Button.new()
 	menu_button.text = "Menu"
@@ -661,8 +673,11 @@ func _layout_hud() -> void:
 	decision_panel.position = Vector2((view.x - 620) / 2.0, maxf(view.y * 0.3 - bar, 40.0))
 	duel_panel.position = Vector2((view.x - 560) / 2.0, maxf(view.y - 330 - bar, 60.0))
 	offer_panel.position = Vector2((view.x - 460) / 2.0, 120)
+	dice_panel.position = Vector2((view.x - dice_panel.size.x) / 2.0, maxf(view.y * 0.22 - bar * 0.5, 60.0))
 	score_panel.position = Vector2(view.x - 402, 48 + (menu_button.size.y - 32))
 	menu_button.position = Vector2(view.x - menu_button.size.x - 12, 8)
+	if score_toggle != null:
+		score_toggle.position = Vector2(menu_button.position.x - score_toggle.size.x - 8, menu_button.position.y)
 	if clock_panel != null:
 		# Level with Menu on a computer; a slim strip under it on a phone.
 		var clock_h := CLOCK_TOUCH_HEIGHT if Touch.enabled else menu_button.size.y
@@ -696,7 +711,7 @@ func _place_right_column() -> void:
 ## Whether a point on the screen is on part of the HUD (so a tap there isn't
 ## also a tap on the island beneath it).
 func over_hud(pos: Vector2) -> bool:
-	for c: Control in [touch_bar, minimap, menu_button, chat, duel_panel, offer_panel, decision_panel, continue_button, tutorial, score_panel, score_button]:
+	for c: Control in [touch_bar, minimap, menu_button, score_toggle, chat, duel_panel, offer_panel, decision_panel, continue_button, tutorial, score_panel, score_button, dice_panel]:
 		if c != null and c.is_visible_in_tree() and c.get_global_rect().has_point(pos):
 			return true
 	return false
@@ -796,7 +811,8 @@ func _place_clock() -> void:
 	if Touch.enabled:
 		_place_right_column()
 	else:
-		clock_panel.position = Vector2(menu_button.position.x - clock_panel.size.x - 8, menu_button.position.y)
+		var right := score_toggle.position.x if score_toggle != null and score_toggle.visible else menu_button.position.x
+		clock_panel.position = Vector2(right - clock_panel.size.x - 8, menu_button.position.y)
 
 ## Whose turn it is and how long is left, when there's a turn limit: white,
 ## then gold in the last minute, red in the last 30 seconds, flashing in the
@@ -909,8 +925,15 @@ func _refresh_scores() -> void:
 	if score_button != null and score_button.visible != shown:
 		score_button.visible = shown
 		_place_right_column.call_deferred()
-	# On a phone it stays folded away until the Scoreboard button opens it.
-	score_panel.visible = shown and (scores_open or not Touch.enabled)
+	if score_toggle != null:
+		var text := "Show Scores" if scores_hidden else "Hide Scores"
+		if score_toggle.visible != shown or score_toggle.text != text:
+			score_toggle.visible = shown
+			score_toggle.text = text
+			_layout_hud.call_deferred() # the clock sits left of it
+	# On a phone it stays folded away until the Scoreboard button opens it; on
+	# a computer it shows unless Hide Scores (or S) put it away.
+	score_panel.visible = shown and (scores_open if Touch.enabled else not scores_hidden)
 	if not score_panel.visible:
 		return
 	var v := server.viewer_team()
@@ -953,11 +976,21 @@ func _place_scores() -> void:
 	score_panel.position.x = get_viewport_rect().size.x - score_panel.size.x - 12
 
 ## On a phone: opens the scoreboard (the Scoreboard button beside Menu), or
-## folds it away again.
+## folds it away again. On a computer: hides it, or shows it again (Hide
+## Scores beside Menu, or S), and remembers that for the next game.
 func toggle_scores() -> void:
-	scores_open = not scores_open
-	if score_button != null:
-		score_button.set_pressed_no_signal(scores_open)
+	if Touch.enabled:
+		scores_open = not scores_open
+		if score_button != null:
+			score_button.set_pressed_no_signal(scores_open)
+	else:
+		if score_toggle == null or not score_toggle.visible:
+			return
+		scores_hidden = not scores_hidden
+		var cfg := ConfigFile.new()
+		cfg.load(SETTINGS_PATH) # keeps the other settings in the file
+		cfg.set_value("display", "hide_scores", scores_hidden)
+		cfg.save(SETTINGS_PATH)
 	_refresh_scores()
 
 func _banner(text: String, seconds := 2.5) -> void:
@@ -1232,6 +1265,9 @@ func _build_duel_panel(layer: CanvasLayer, view: Vector2) -> void:
 
 ## Shows the fight to whoever is in it: the two fighters, your odds, and your
 ## choice — or that you're waiting on the other side.
+## The fight the camera last went to (see _refresh_duel_panel).
+var _duel_looked := ""
+
 func _refresh_duel_panel() -> void:
 	var d: Dictionary = server.duel
 	if d.is_empty() or server.won:
@@ -1259,6 +1295,13 @@ func _refresh_duel_panel() -> void:
 	var me := att if side == att.team else dfn
 	var them := dfn if me == att else att
 	var my_choice := int(d.ac if me == att else d.dc)
+	if me == dfn:
+		# Attacked on someone else's turn: the camera goes to the fight, once
+		# (so you can still look elsewhere while you choose).
+		var key := "%d:%d:%d" % [server.duel_seq, int(d.a), int(d.d)]
+		if key != _duel_looked:
+			_duel_looked = key
+			look_at_world((att.position + dfn.position) / 2.0)
 	duel_panel.visible = true
 	duel_title.text = "SWORD FIGHT"
 	var my_cs := me.combat_strength() * (0.5 if me.carrying and me == dfn else 1.0)
@@ -1413,6 +1456,19 @@ func _build_scoreboard(layer: CanvasLayer, view: Vector2) -> void:
 	score_label.add_theme_font_size_override("normal_font_size", 14)
 	score_label.custom_minimum_size = Vector2(304, 0)
 	score_panel.add_child(score_label)
+	if Touch.enabled:
+		return # the phone layout keeps it as it is
+	var cfg := ConfigFile.new()
+	if cfg.load(SETTINGS_PATH) == OK:
+		scores_hidden = bool(cfg.get_value("display", "hide_scores", false))
+	score_toggle = Button.new()
+	score_toggle.name = "ScoreToggle"
+	score_toggle.tooltip_text = "Show or hide the scoreboard (S)"
+	score_toggle.custom_minimum_size = Vector2(110, 32)
+	score_toggle.focus_mode = Control.FOCUS_NONE
+	score_toggle.visible = false
+	score_toggle.pressed.connect(toggle_scores)
+	layer.add_child(score_toggle)
 
 ## A match: the crews as they stand carry into the next game, and every crew
 ## gets coaching (the host works it out and tells the guests).

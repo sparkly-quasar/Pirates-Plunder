@@ -42,6 +42,8 @@ signal logged(line: String)
 
 const IDLE_SCENE := "res://scenes/ServerIdle.tscn"
 const RECENT := 40
+## Crew requests (Your Crew) the server answers in a minute, all players together.
+const CREW_ERRANDS_A_MINUTE := 30
 
 ## name -> [default, what it does]. The default's type is the setting's type.
 const OPTIONS := {
@@ -63,8 +65,9 @@ const OPTIONS := {
 	"crew-size": [10, "People per crew, 1 to 16. Players pick exactly this many. With lobby=players, what a new game starts from."],
 	"difficulty": ["normal", "easy, normal or hard, for the computer's crews. With lobby=players, what a new game starts from."],
 	"turn-seconds": [180.0, "Longest a player's turn may last before it passes on, in a new game (players starting a game choose: none, 1, 2, 3 or 5 minutes). 0: no limit."],
+	"dice": [true, "Open each game with a dice roll for who moves first (each player clicks their die; the highest moves first). false: the NAVS move first, then each crew in turn, game by game."],
 	"pause": [true, "Whether players may pause the game."],
-	"pause-seconds": [120.0, "Longest a pause lasts before the game carries on. 0: no limit."],
+	"pause-seconds": [0.0, "Longest a pause lasts before the game carries on by itself. 0: no limit (it lasts until whoever paused resumes it, or every other player votes to carry on)."],
 	"choose-seconds": [300.0, "Time a player has to choose their crew in the lobby."],
 	"join-seconds": [120.0, "Time a copy may stay connected without a seat (a different version, say) unless it's downloading an update."],
 	"load-seconds": [90.0, "Time everyone has to load the island; anyone slower is replaced by the computer."],
@@ -76,6 +79,8 @@ const OPTIONS := {
 	"auto-update": [true, "Look for a newer version in the game's public releases on GitHub (every update-hours, and when a newer copy tries to join) and, while nobody is connected, download it, check it, and restart into it, with the same settings. Needs the server started by run.sh (Docker and systemd do). false: stay on this version."],
 	"update-hours": [1.0, "How often auto-update looks for a newer version."],
 	"updates": ["", "Folder auto-update keeps downloaded versions in. Empty: 'updates' in the saves folder (with Docker, in its volume), or user://updates when no saves are kept."],
+	"keep-crews": [true, "Keep players' crews (and campaign progress) in a 'crews' folder inside the saves folder, so they can fetch them on another computer or a phone (Play on a Server > Your Crew). Needs saves."],
+	"crew-days": [365.0, "A kept crew nobody has saved or fetched for this many days is deleted. 0: kept (the server keeps at most 500, dropping the ones untouched longest)."],
 	"tick": [30, "Frames per second the server runs at. Turn-based, so 30 is plenty, and it spares the CPU."],
 	"once": [false, "Quit after the first match ends instead of opening a new lobby (for tests)."],
 }
@@ -108,6 +113,8 @@ var rejoin_seconds := 120.0
 var downloads := ""
 var saves := ""
 var save_days := 30.0
+var keep_crews := true
+var crew_days := 365.0
 var tick := 30
 var once := false
 var auto_update := true
@@ -138,6 +145,8 @@ var _sailing := false   # the leader set sail and the computer is taking the emp
 var _game_open := false # a lobby or a match (lobby=players: false while free)
 var _games: RefCounted = preload("res://scripts/server_saves.gd").new() # saved games (scripts/server_saves.gd)
 var _board: RefCounted = preload("res://scripts/server_board.gd").new() # the Hall of Fame (scripts/server_board.gd)
+var _crews: RefCounted = preload("res://scripts/crew_store.gd").new() # players' crews, kept for their other devices
+var _crew_minute := [0, 0] # [the minute, crew errands in it], so codes and passwords can't be tried by the thousand
 var _save_id := ""      # the saved game this match is kept as
 var _names := {}        # crew -> its player's name, for the saved game's line
 var _saved_for_later := false # its players chose to save it and stop
@@ -265,6 +274,12 @@ func _ready() -> void:
 			saves = ""
 	_board.open(saves)
 	_log("Keeps a Hall of Fame in %s (%d player%s so far)." % [ProjectSettings.globalize_path(_board.path), _board.players.size(), "" if _board.players.size() == 1 else "s"])
+	if keep_crews and saves != "":
+		if _crews.open(saves.path_join("crews"), crew_days) == OK:
+			_log("Keeps players' crews for their other devices in %s (%d there now)." % [ProjectSettings.globalize_path(_crews.folder), _crews.count()])
+		else:
+			_log("Couldn't write to %s, so players' crews aren't kept." % ProjectSettings.globalize_path(saves.path_join("crews")))
+	Net.crew_keeper = _keep_crew
 	Net.wait_seconds = rejoin_seconds
 	Net.save_for_later = _save_for_later if saves != "" else Callable()
 	Net.end_game = _end_game_now
@@ -304,6 +319,7 @@ func _read_options() -> void:
 	crew_size = clampi(_opt("crew-size"), 1, GameConfig.MAX_TEAM_SIZE)
 	difficulty = _pick("difficulty", GameConfig.DIFFICULTY_NAMES, GameConfig.Difficulty.NORMAL) as GameConfig.Difficulty
 	turn_seconds = maxf(_opt("turn-seconds"), 0.0)
+	GameConfig.dice = GameConfig.dice and bool(_opt("dice"))
 	allow_pause = _opt("pause")
 	pause_seconds = maxf(_opt("pause-seconds"), 0.0)
 	choose_seconds = maxf(_opt("choose-seconds"), 10.0)
@@ -318,6 +334,8 @@ func _read_options() -> void:
 	if saves == "-":
 		saves = ""
 	save_days = maxf(_opt("save-days"), 0.0)
+	keep_crews = _opt("keep-crews")
+	crew_days = maxf(_opt("crew-days"), 0.0)
 	tick = clampi(_opt("tick"), 5, 120)
 	once = _opt("once")
 	auto_update = _opt("auto-update")
@@ -570,7 +588,7 @@ func _send_lobby() -> void:
 			"name": Net.updater.name_of(id) if id != 0 else "", "ready": Net.has_chosen(t),
 			"captain": id != 0 and Net.updater.is_captain(id)})
 	Net.send_lobby({"leader": int(Net.guests.get(_leader, -1)), "seats": out, "auto": lobby_mode == "always",
-		"waiting": _waiting_for()})
+		"waiting": _waiting_for(), "switch": not Net.resuming})
 
 ## A saved game reopened: the names of the players it's waiting for.
 func _waiting_for() -> Array:
@@ -909,6 +927,7 @@ func _status_info(key := "") -> Dictionary:
 		"royale": GameConfig.royale_state() if _game_open else {},
 		"turn": GameConfig.turn_seconds if _game_open else int(turn_seconds),
 		"mine": _games.mine(key) if saves != "" else [],
+		"keep": _crews.enabled(), # keeps players' crews (Your Crew)
 		"players": players,
 		# Who may come back into their crew (by a fingerprint of their player
 		# id, so their list can offer them Rejoin without naming anyone).
@@ -918,6 +937,38 @@ func _status_info(key := "") -> Dictionary:
 			"partner": partner, "turn": int(turn_seconds)},
 	}
 
+## Someone connected only about their crew (Net.crew_errand): keep it, or
+## hand back the one kept under their code. Never logs the code.
+func _keep_crew(id: int, ask: Dictionary) -> Dictionary:
+	if not _crews.enabled():
+		return {"ok": false, "why": "This server doesn't keep crews."}
+	var code := GameConfig.normalize_code(str(ask.get("code", "")))
+	if code == "":
+		return {"ok": false, "why": "That isn't a crew code."}
+	var now := Time.get_unix_time_from_system()
+	var minute := floori(now / 60.0)
+	if _crew_minute[0] != minute:
+		_crew_minute = [minute, 0]
+	_crew_minute[1] += 1
+	if _crew_minute[1] > CREW_ERRANDS_A_MINUTE:
+		if _crew_minute[1] == CREW_ERRANDS_A_MINUTE + 1:
+			_log("Too many crew requests this minute; turning them away until the next.")
+		return {"ok": false, "why": "The server is busy with crews right now. Try again in a minute."}
+	match str(ask.get("op", "")):
+		"get":
+			var kept: Dictionary = _crews.fetch(code, now)
+			_log("%s looked for their crew here: %s." % [_who(id),
+				GameConfig.bundle_summary(kept) if not kept.is_empty() else "none kept"])
+			return {"ok": true, "op": "get", "kept": kept}
+		"put":
+			var put: Dictionary = _crews.put(code, ask.get("data"), Net.updater.name_of(id), now)
+			if put.has("why"):
+				_log("Didn't keep %s's crew: %s" % [_who(id), put.why])
+				return {"ok": false, "op": "put", "why": put.why}
+			var kept: Dictionary = _crews.fetch(code, now)
+			_log("Kept %s's crew: %s." % [_who(id), GameConfig.bundle_summary(kept)])
+			return {"ok": true, "op": "put", "kept": kept}
+	return {"ok": false, "why": "This server didn't understand that."}
 # --- saved games ------------------------------------------------------------------
 
 ## A player who's back after losing their connection is put straight back

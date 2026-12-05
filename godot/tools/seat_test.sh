@@ -16,7 +16,7 @@ drive() { timeout 90 "$GODOT" --headless --path . -s res://tools/seat_driver.gd 
 mkdir -p "$work/saves"
 id=$(timeout 60 "$GODOT" --headless --path . -s res://tools/forget_driver.gd -- make "$work/saves" 2>&1 | sed -n 's/^MADE: //p')
 check '[ -n "$id" ]' "a saved game of Ann's and Ben's is on the server"
-"$GODOT" --headless --path . -- --server --port=$PORT --web-port=-1 --status-port=-1 --auto-update=false \
+"$GODOT" --headless --path . -- --server --no-dice --port=$PORT --web-port=-1 --status-port=-1 --auto-update=false \
 	--load-seconds=30 --saves="$work/saves" > "$work/server.txt" 2>&1 &
 server=$!
 sleep 3

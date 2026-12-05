@@ -16,7 +16,7 @@ mkdir -p "$logs/downloads/$version"
 head -c 300000 /dev/urandom > "$logs/downloads/$version/PiratesPlunder-mac.zip"
 head -c 200000 /dev/urandom > "$logs/downloads/$version/PiratesPlunder-windows.exe"
 
-"$GODOT" --headless --path . -- --server --port=$PORT --web-port=-1 \
+"$GODOT" --headless --path . -- --server --no-dice --port=$PORT --web-port=-1 \
 	--downloads="$logs/downloads" --saves="$logs/saves" > "$logs/server.txt" 2>&1 &
 server=$!
 sleep 3 # let it start listening
