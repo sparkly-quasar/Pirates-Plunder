@@ -317,6 +317,76 @@ static func add_records(people: Array) -> void:
 static func record(name: String) -> Dictionary:
 	return data().records.get(name, {})
 
+## Progress as it travels with a crew kept on a server (see CrewStore): the
+## islands won at each level, the levels finished, each level's party, the
+## level being played, Captain, and the sailors' records.
+static func progress() -> Dictionary:
+	var d := data()
+	return {"won": d.won.duplicate(true), "done": d.done.duplicate(), "party": d.party.duplicate(true),
+		"level": level, "captain": bool(d.captain), "records": d.records.duplicate(true)}
+
+## Islands won, at the level with the most (for a line on the screens).
+static func progress_won(p: Dictionary) -> int:
+	var most := 0
+	for lv in p.get("won", []):
+		if lv is Array:
+			most = maxi(most, lv.size())
+	return most
+
+## Progress that came from elsewhere, checked: known islands and levels,
+## whole numbers, at most RECORDS_MAX sailors' records. A copy from before
+## the levels sent "won" as one list: that's Normal's.
+const RECORDS_MAX := 64
+static func clean_progress(raw: Variant) -> Dictionary:
+	var out := {"won": [[], [], []], "done": [], "party": [[], [], []], "level": 0, "captain": false, "records": {}}
+	if not raw is Dictionary:
+		return out
+	var w: Variant = raw.get("won")
+	if w is Array and not w.is_empty() and not w[0] is Array:
+		w = [w, [], []]
+	if w is Array:
+		for lv in mini(w.size(), 3):
+			if not w[lv] is Array:
+				continue
+			for v in w[lv].slice(0, CHAPTERS.size() * 2):
+				if (v is int or v is float) and int(v) >= 0 and int(v) < CHAPTERS.size() and not out.won[lv].has(int(v)):
+					out.won[lv].append(int(v))
+	if raw.get("done") is Array:
+		for v in raw.done.slice(0, 6):
+			if (v is int or v is float) and int(v) >= 0 and int(v) < 3 and not out.done.has(int(v)):
+				out.done.append(int(v))
+	if raw.get("party") is Array:
+		for lv in mini(raw.party.size(), 3):
+			if raw.party[lv] is Array:
+				for n in raw.party[lv].slice(0, GameConfig.MAX_TEAM_SIZE * 2):
+					var clean := GameConfig.clean_name(str(n)).left(GameConfig.MAX_NAME_LENGTH)
+					if clean != "" and not out.party[lv].has(clean):
+						out.party[lv].append(clean)
+	var l: Variant = raw.get("level")
+	if (l is int or l is float) and is_finite(float(l)):
+		out.level = clampi(int(l), 0, 2)
+	out.captain = raw.get("captain") is bool and raw.captain
+	if raw.get("records") is Dictionary:
+		for name in raw.records.keys().slice(0, RECORDS_MAX):
+			var r: Variant = raw.records[name]
+			var clean := GameConfig.clean_name(str(name)).left(GameConfig.MAX_NAME_LENGTH)
+			if clean == "" or not r is Dictionary:
+				continue
+			var keep := {}
+			for key in ["found", "aboard", "captures", "islands"]:
+				var v: Variant = r.get(key, 0)
+				keep[key] = clampi(int(v), 0, 100000) if (v is int or v is float) and is_finite(float(v)) else 0
+			out.records[clean] = keep
+	return out
+
+## Takes in progress from elsewhere (already cleaned), in place of this one.
+static func set_progress(d: Dictionary) -> void:
+	var c := clean_progress(d)
+	_data = {"won": c.won, "done": c.done, "party": c.party, "captain": c.captain, "records": c.records}
+	level = c.level
+	_loaded_from = path
+	save()
+
 ## Start the islands over (Start Over on the campaign screen). A Captain
 ## stays a Captain unless `all` (the tests).
 static func reset(all := false) -> void:

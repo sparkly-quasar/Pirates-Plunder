@@ -87,8 +87,8 @@ func _level() -> Dictionary:
 	return LEVELS[difficulty]
 
 func _process(delta: float) -> void:
-	if server == null or server.won or not server.started:
-		return
+	if server == null or server.won or not server.started or server.rolling:
+		return # (the game rolls our die for us)
 	var ours := server.current_team == team
 	if ours:
 		# Only on our own turn: with several computer crews, each speeds up its own.

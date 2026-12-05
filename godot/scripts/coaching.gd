@@ -226,6 +226,18 @@ func _build() -> void:
 			GameConfig.crew_view = true # this page again, not the coaching screen
 			get_tree().reload_current_scene())
 		bottom.add_child(fresh)
+		var away := Button.new()
+		away.name = "KeepOnServer"
+		away.text = "Keep It on a Server"
+		away.custom_minimum_size = Vector2(200, 46)
+		away.tooltip_text = "Keep this crew on a server, to fetch it on another computer or phone (or fetch one kept there)."
+		away.pressed.connect(func() -> void:
+			Net.leave()
+			GameConfig.reset()
+			GameConfig.mode = GameConfig.Mode.GUEST
+			GameConfig.crew_browse = true
+			get_tree().change_scene_to_file("res://scenes/ServerBrowser.tscn"))
+		bottom.add_child(away)
 		root.add_child(bottom)
 		return
 	next_button = UiTheme.primary(Button.new())

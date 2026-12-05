@@ -42,12 +42,13 @@ signal connection_lost                 ## guest in a match: the connection dropp
 signal guest_waiting(team: int)        ## host: a player lost their connection mid-game; the game waits for them
 signal decision_asked(names: String, can_save: bool) ## anyone: they didn't come back in time; what now? (Main asks)
 signal decision_made(text: String)     ## anyone: decided (or they're back): what happened
+signal seat_changed                    ## guest: the host moved us to the crew we asked for
 
 const PORT := 24680
 const DualPeer := preload("res://scripts/dual_peer.gd")
 ## Bump whenever messages change shape, so mismatched builds refuse each other
 ## politely instead of desyncing.
-const PROTOCOL := 13
+const PROTOCOL := 14
 const MAX_GUESTS := 3
 ## Messages a guest may send per second before the rest are ignored, and the
 ## count past which they're sent away. A person clicking sends a handful.
@@ -82,6 +83,16 @@ var blocked_intents := {}
 ## size), "continue" picks up the server's saved match, and null joins the
 ## game someone else started. Set after join_game().
 var server_request: Variant = null
+## Guest, connecting to a server only about our crew (Play on a Server > Your
+## Crew): {"op": "get" or "put", "code": our crew code, and for "put" the
+## "data" to keep, GameConfig.crew_bundle()}. It rides in our hello; the
+## server answers once (Updater.crew_answered) and never seats us. Set after
+## join_game(); {} otherwise.
+var crew_errand := {}
+## Server: keeps and fetches crews (scripts/crew_store.gd). Called with the
+## peer id and their errand; returns the answer to send them. Unset: this
+## game keeps no crews.
+var crew_keeper := Callable()
 ## Server: decides whether someone who said hello may have a seat, and can
 ## open a game for them first. Called with their peer id; returns "" to let
 ## them in, or why not.
@@ -171,6 +182,8 @@ func _ready() -> void:
 	(multiplayer as SceneMultiplayer).peer_packet.connect(updater.on_packet)
 	updater.versions_match.connect(_on_versions_match)
 	updater.refused.connect(_on_refused)
+	updater.errand_asked.connect(_on_errand)
+	seats_changed.connect(send_direct_lobby)
 	multiplayer.connected_to_server.connect(func() -> void: updater.greet(1))
 	lobby_changed.connect(func() -> void:
 		# Back in a saved game: it waits for the players who sailed it (no
@@ -272,7 +285,8 @@ func _connect_to(address: String) -> Error:
 
 func leave() -> void:
 	var peer := multiplayer.multiplayer_peer
-	if role == Role.GUEST and peer != null and peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED:
+	if role == Role.GUEST and crew_errand.is_empty() and peer != null and peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED:
+		# (Not after a crew errand: there's no seat to give up.)
 		# Leaving on purpose: say so, so the host doesn't keep our crew for
 		# us. The connection stays open a moment (_linger) so that arrives
 		# before the goodbye: a goodbye that comes with it can lose it.
@@ -302,6 +316,7 @@ func _reset() -> void:
 	dedicated = false
 	resuming = false
 	server_request = null
+	crew_errand = {}
 	lobby = {}
 	chat_log.clear()
 	away.clear()
@@ -784,6 +799,19 @@ func _on_peer_connected(id: int) -> void:
 	updater.greet(id)
 	get_tree().create_timer(LEGACY_WAIT).timeout.connect(_legacy_admit.bind(id))
 
+## Host: someone connected only about their crew. Answer, then close the
+## connection a moment later (so the answer arrives); no seat, no goodbye.
+func _on_errand(id: int, ask: Dictionary) -> void:
+	if role != Role.HOST or _leaving.has(id):
+		return
+	_leaving[id] = true
+	var answer: Dictionary = crew_keeper.call(id, ask) if crew_keeper.is_valid() \
+		else {"ok": false, "why": "This game doesn't keep crews: only a server does."}
+	updater.answer_crew(id, answer)
+	get_tree().create_timer(1.0).timeout.connect(func() -> void:
+		if role == Role.HOST and multiplayer.get_peers().has(id):
+			multiplayer.multiplayer_peer.disconnect_peer(id))
+
 func _on_versions_match(id: int) -> void:
 	if role == Role.HOST and not guests.has(id) and not _leaving.has(id):
 		if gatekeeper.is_valid():
@@ -1138,6 +1166,81 @@ func _rpc_sail() -> void:
 	if _sender_team() < 0 or not _allow() or match_started:
 		return
 	sail_requested.emit(multiplayer.get_remote_sender_id())
+
+# --- choosing your crew in the lobby -----------------------------------------
+#
+# Before setting sail, a player may move to another crew: one waiting for a
+# player, or one the computer would sail (the computer takes theirs instead).
+# Not in a saved match: everyone comes back into their own crew there. On a
+# player's own hosted game the host keeps the NAVS.
+
+## Whether a player could move to `team` now: a crew for friends that nobody
+## sails yet, or one the computer would sail.
+func can_take(team: int) -> bool:
+	return role == Role.HOST and not match_started and not resuming and team >= first_seat() \
+		and team < GameConfig.team_count and peer_for(team) == 0 \
+		and (GameConfig.is_friend(team) or GameConfig.is_computer(team))
+
+## Guest, in the lobby: I'd like to sail `team` instead.
+func request_seat(team: int) -> void:
+	if role == Role.GUEST:
+		_rpc_seat_request.rpc_id(1, team)
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_seat_request(team: Variant) -> void:
+	var id := multiplayer.get_remote_sender_id()
+	if role != Role.HOST or not guests.has(id) or not team is int or not _allow():
+		return
+	move_seat(id, team)
+
+## Host: moves player `id` to crew `team`, if they may. Their old crew goes
+## to whoever would have sailed the new one (nobody yet, or the computer),
+## and both crews' choices start again. Returns whether they moved.
+func move_seat(id: int, team: int) -> bool:
+	var old := int(guests.get(id, -1))
+	if old < 0 or team == old or not can_take(team):
+		return false
+	if GameConfig.is_computer(team):
+		# Swap with the computer: it sails their old crew.
+		GameConfig.controllers[team] = GameConfig.Ctrl.HUMAN
+		GameConfig.controllers[old] = GameConfig.Ctrl.COMPUTER
+		GameConfig.team_counts[old] = GameConfig.computer_counts()
+	guests[id] = team
+	var who := updater.player_of(id)
+	if str(GameConfig.seat_owners.get(old, "")) == who:
+		GameConfig.seat_owners.erase(old)
+	if who != "":
+		GameConfig.seat_owners[team] = who
+	_chosen.erase(old)
+	_chosen.erase(team)
+	_rpc_seated.rpc_id(id, team, GameConfig.resolved_controllers())
+	seats_changed.emit()
+	return true
+
+## Host -> guest: you sail `team` now.
+@rpc("authority", "call_remote", "reliable")
+func _rpc_seated(team: Variant, ctrl: Variant) -> void:
+	if not team is int or team < 0 or team >= GameConfig.team_count:
+		return
+	if ctrl is Array and ctrl.size() == GameConfig.MAX_TEAMS:
+		GameConfig.controllers = ctrl.map(func(v: Variant) -> int: return clampi(int(v), 0, GameConfig.Ctrl.FRIEND))
+	var counts := GameConfig.editing_counts().duplicate() # the crew they were picking comes along
+	GameConfig.my_team = team
+	GameConfig.team_counts[team] = counts
+	seat_changed.emit()
+
+## Host of a player's own game: the lobby as the guests see it (a server
+## sends its own, with its leader: DedicatedServer._send_lobby).
+func send_direct_lobby() -> void:
+	if role != Role.HOST or dedicated or match_started:
+		return
+	var out := []
+	for t in GameConfig.team_count:
+		var id := peer_for(t)
+		var who := "host" if t == 0 else ("computer" if GameConfig.is_computer(t) else ("player" if id != 0 else "open"))
+		out.append({"team": t, "who": who, "name": GameConfig.player_name() if t == 0 else (updater.name_of(id) if id != 0 else ""),
+			"ready": t == 0 or has_chosen(t), "captain": false})
+	send_lobby({"leader": -1, "seats": out, "auto": true, "switch": not resuming})
 
 ## Host: everyone's chosen — land on the island.
 func start_match() -> void:

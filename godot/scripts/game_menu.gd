@@ -68,7 +68,7 @@ func setup(_main: Node2D, _server: GameServer) -> void:
 	box.add_child(_button("Resume  (Esc)", close))
 	if Net.is_online():
 		pause_button = _button("", func() -> void:
-			server.intent(server.viewer_team(), "pause", [not server.paused])
+			server.intent(server.viewer_team(), "pause", [pause_wish(server, server.viewer_team())])
 			_refresh.call_deferred())
 		box.add_child(pause_button)
 
@@ -111,7 +111,7 @@ func setup(_main: Node2D, _server: GameServer) -> void:
 	ver.modulate = Color(1, 1, 1, 0.45)
 	ver.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 
-	var keys := _label(("Tap one of yours, then where to go  ·  tap an enemy to attack\nDouble-tap one of yours to dig  ·  drag to look around  ·  pinch to zoom\nHand a chest over: pick who takes it, then double-tap the carrier\n(they go over and ask for it; carrier picked, a team-mate beside them takes it)") if Touch.enabled else "Click one of yours, then where to go  ·  click an enemy to attack\n1 stand  ·  2 run  ·  3 crawl  ·  SPACE or double-click to dig\nENTER end turn  ·  TAB next person  ·  C centre on them  ·  wheel zoom\nHand a chest over: pick who takes it, then double-click the carrier\n(they go over and ask for it; carrier picked, a team-mate beside them takes it)", 12)
+	var keys := _label(("Tap one of yours, then where to go  ·  tap an enemy to attack\nDouble-tap one of yours to dig  ·  drag to look around  ·  pinch to zoom\nHand a chest over: pick who takes it, then double-tap the carrier\n(they go over and ask for it; carrier picked, a team-mate beside them takes it)") if Touch.enabled else "Click one of yours, then where to go  ·  click an enemy to attack\n1 stand  ·  2 run  ·  3 crawl  ·  SPACE or double-click to dig\nENTER end turn  ·  TAB next person  ·  C centre on them  ·  S scores  ·  wheel, pinch or +/- zoom\nHand a chest over: pick who takes it, then double-click the carrier\n(they go over and ask for it; carrier picked, a team-mate beside them takes it)", 12)
 	keys.modulate = Color(1, 1, 1, 0.6)
 	keys.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(keys)
@@ -134,11 +134,35 @@ func _refresh() -> void:
 	var online := Net.is_online()
 	title.text = "MENU" if online else "PAUSED"
 	if pause_button:
-		pause_button.text = "Resume the Game for Both" if server.paused else "Pause the Game for Both"
+		pause_button.text = pause_text(server, server.viewer_team())
+		pause_button.disabled = server.paused and server.paused_by == GameServer.HELD
 	if online and server.paused:
 		title.text = "PAUSED"
 	leave_button.text = ("Leave the Match" if online else "Quit to Menu Without Saving") if not _leave_armed \
 		else "Click again to leave"
+
+## What the pause button asks for, as the "pause" intent's argument: pause
+## the game; resume it (whoever paused it); vote to carry on (anyone else);
+## or take that vote back.
+static func pause_wish(g: GameServer, me: int) -> bool:
+	if not g.paused:
+		return true
+	if g.paused_by == me:
+		return false
+	return g.resume_votes.has(me)
+
+static func pause_text(g: GameServer, me: int) -> String:
+	if g.paused and g.paused_by == GameServer.HELD:
+		return "Waiting for a Player to Come Back"
+	if not g.paused:
+		return "Pause the Game for Both" if g.human_count() <= 2 else "Pause the Game for Everyone"
+	if g.paused_by == me:
+		return "Resume the Game"
+	if g.resume_votes.has(me):
+		return "Take Back My Vote to Carry On"
+	var voters := g.resume_voters()
+	var votes := g.resume_votes.filter(func(t: int) -> bool: return voters.has(t)).size()
+	return "Vote to Carry On (%d of %d so far)" % [votes, voters.size()]
 
 func _process(_delta: float) -> void:
 	if visible and pause_button:

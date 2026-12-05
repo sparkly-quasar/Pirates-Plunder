@@ -55,7 +55,7 @@ github=$!
 sleep 1
 
 export RAN_MARK="$work/ran.txt"
-settings="--server --port=$GAME --web-port=-1 --status-port=-1 --saves=$work/saves --pretend-version=0.0.1"
+settings="--server --no-dice --port=$GAME --web-port=-1 --status-port=-1 --saves=$work/saves --pretend-version=0.0.1"
 updates="$work/saves/updates"
 
 # 1. Finds it, fetches it, switches to it.

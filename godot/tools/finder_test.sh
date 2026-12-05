@@ -23,9 +23,9 @@ while True: s.recv(2048)
 hole=$!
 sleep 1
 
-"$GODOT" --headless --path . -- --server --port=$UDP_PORT --saves="$logs/saves-a" > "$logs/server-udp.txt" 2>&1 &
+"$GODOT" --headless --path . -- --server --no-dice --port=$UDP_PORT --saves="$logs/saves-a" > "$logs/server-udp.txt" 2>&1 &
 server_a=$!
-"$GODOT" --headless --path . -- --server --port=$TCP_PORT --saves="$logs/saves-b" > "$logs/server-tcp.txt" 2>&1 &
+"$GODOT" --headless --path . -- --server --no-dice --port=$TCP_PORT --saves="$logs/saves-b" > "$logs/server-tcp.txt" 2>&1 &
 server_b=$!
 sleep 3 # let them start listening
 

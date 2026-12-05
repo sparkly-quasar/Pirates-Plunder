@@ -17,7 +17,7 @@ mkdir -p "$work/saves"
 id=$(drive make "$work/saves" | sed -n 's/^MADE: //p')
 check '[ -n "$id" ] && [ -f "$work/saves/$id.cfg" ]' "a saved game shared by Ann and Ben is on the server"
 
-"$GODOT" --headless --path . -- --server --port=$PORT --web-port=-1 --status-port=-1 --auto-update=false \
+"$GODOT" --headless --path . -- --server --no-dice --port=$PORT --web-port=-1 --status-port=-1 --auto-update=false \
 	--saves="$work/saves" > "$work/server.txt" 2>&1 &
 server=$!
 sleep 3

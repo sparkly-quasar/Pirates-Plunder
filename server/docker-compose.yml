@@ -31,6 +31,8 @@ services:
       PP_REJOIN_SECONDS: "120" # a player lost their connection: wait this long before asking the others what to do
       PP_AUTO_UPDATE: "true"   # look for a newer version on GitHub every hour and switch to it while nobody is playing (false: stay put)
       PP_SAVES: "/srv/pirates/saves" # campaigns kept here (the volume below keeps them across updates)
+      PP_KEEP_CREWS: "true"    # keep players' crews for their other devices (in saves/crews)
+      PP_DICE: "true"          # a dice roll at the start of each game for who moves first
     volumes:
       - saves:/srv/pirates/saves
 volumes:

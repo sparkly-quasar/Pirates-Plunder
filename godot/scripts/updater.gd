@@ -33,6 +33,10 @@ signal installing(message: String)
 signal serving_progress(peer: int, done: int, total: int)
 ## The other side sent us away, and said why (a full game, a timeout...).
 signal refused(peer: int, reason: String)
+## Host: their hello came on a crew errand (see Net.crew_errand), not to play.
+signal errand_asked(peer: int, ask: Dictionary)
+## Guest: the server's answer to our crew errand ({ok, why, op, kept}).
+signal crew_answered(peer: int, answer: Dictionary)
 
 const MAGIC := "PPUP"
 const CHUNK := 60000
@@ -129,6 +133,8 @@ func greet(peer: int) -> void:
 		"captain": GameConfig.is_captain()}
 	if Net.role == Net.Role.GUEST and Net.server_request != null:
 		hello["start"] = Net.server_request # to a server: start a game there (see Net.server_request)
+	if Net.role == Net.Role.GUEST and not Net.crew_errand.is_empty():
+		hello["crew"] = Net.crew_errand # to a server: keep or fetch our crew, nothing else (see Net.crew_errand)
 	_send(peer, hello)
 
 ## The random id their copy keeps (GameConfig.player_id()), or "".
@@ -159,6 +165,13 @@ func can_serve_to(peer: int) -> bool:
 ## that don't know it ignore it, so this doesn't change any message's shape.)
 func say_goodbye(peer: int, reason: String) -> void:
 	_send(peer, {"t": "bye", "why": reason})
+
+## Host: the answer to their crew errand. (A new kind of message, like "bye":
+## copies that don't know it ignore it.)
+func answer_crew(peer: int, answer: Dictionary) -> void:
+	var msg := answer.duplicate()
+	msg["t"] = "crew"
+	_send(peer, msg)
 
 ## Which computers' versions this copy can hand over.
 func _can_serve() -> Array:
@@ -196,9 +209,15 @@ func on_packet(peer: int, packet: PackedByteArray) -> void:
 		"get": _on_get(peer, int(msg.get("f", 0)), int(msg.get("at", 0)), int(msg.get("n", 0)))
 		"chunk": _on_chunk(peer, int(msg.get("f", -1)), int(msg.get("at", -1)), msg.get("data", PackedByteArray()))
 		"bye": refused.emit(peer, str(msg.get("why", "")).left(300))
+		"crew": crew_answered.emit(peer, msg)
 
 func _on_hello(peer: int, msg: Dictionary) -> void:
 	_hellos[peer] = msg
+	if msg.get("crew") is Dictionary and Net.role == Net.Role.HOST:
+		# Only here about their crew: no seat, so versions don't matter
+		# (a crew is the same shape in every version since 0.17.0).
+		errand_asked.emit(peer, msg.crew)
+		return
 	var theirs := str(msg.get("v", ""))
 	var order := compare(theirs, GameConfig.version())
 	if order == 0:
