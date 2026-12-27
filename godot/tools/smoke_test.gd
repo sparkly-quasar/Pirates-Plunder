@@ -223,12 +223,11 @@ func _ready() -> void:
 	_test_many_crew_config()
 	_test_many_crew_computer()
 	_test_dedicated_server()
-	_test_forget_server_save()
 	_test_chests_diggable()
 	_test_server_list()
 	_test_two_v_two()
 	_test_equal_crews()
-	_test_online_save()
+	_test_online_not_saved()
 	await _test_menu_pages()
 	await _test_save_slots_and_crew()
 	await _test_tutorial()
@@ -2031,38 +2030,26 @@ func _test_many_crew_computer() -> void:
 	_check(game.won and int(game.delivered[N]) == 0, "and nobody plays the NAVS' side for them")
 	_free_crews_game(game)
 
-## An online match saved between games (a campaign): it keeps its own slot,
-## the score and crews, and who sailed which crew, and a crew the computer
-## took over when its player left is a seat for them again.
-func _test_online_save() -> void:
+## Online games aren't saved: only the games on this computer can be, a save
+## left by an older version doesn't load, and nothing is written between games.
+func _test_online_not_saved() -> void:
 	var saved_mode := GameConfig.mode
-	var saved_path := GameConfig.online_save_path
-	GameConfig.online_save_path = "user://smoke_test_online.cfg"
+	var path := "user://smoke_test_online.cfg"
 	GameConfig.reset()
+	for m in [GameConfig.Mode.HOST, GameConfig.Mode.GUEST, GameConfig.Mode.SERVER]:
+		GameConfig.mode = m
+		_check(not GameConfig.can_save(), "saving: an online game can't be saved (%s)" % GameConfig.Mode.keys()[m])
+	for m in [GameConfig.Mode.SOLO, GameConfig.Mode.COMPUTER, GameConfig.Mode.HOTSEAT]:
+		GameConfig.mode = m
+		_check(GameConfig.can_save(), "saving: a game on this computer can (%s)" % GameConfig.Mode.keys()[m])
 	GameConfig.mode = GameConfig.Mode.HOST
-	GameConfig.team_count = 3
-	GameConfig.team_target = 4
-	GameConfig.new_match()
-	GameConfig.match_score = [1, 2, 0]
-	GameConfig.match_games = 3
-	GameConfig.controllers[2] = GameConfig.Ctrl.COMPUTER # their player left
-	GameConfig.seat_owners = {1: "aaaa", 2: "bbbb"}
-	_check(GameConfig.can_save() and GameConfig.save_slot() == GameConfig.online_save_path,
-		"a host can save an online match, in a slot of its own")
-	GameConfig.save_match()
-	_check(GameConfig.save_summary(GameConfig.online_save_path).contains("Pirates 2"),
-		"the menu can say what the saved match is: %s" % GameConfig.save_summary(GameConfig.online_save_path))
-	GameConfig.reset()
+	GameConfig.save_game({"turn": 3}, "Online match", path) # as an older version wrote it
 	GameConfig.mode = GameConfig.Mode.COMPUTER
-	_check(GameConfig.load_game(GameConfig.online_save_path) and GameConfig.mode == GameConfig.Mode.HOST
-		and GameConfig.team_count == 3 and GameConfig.team_target == 4 and GameConfig.match_games == 3
-		and GameConfig.resume.is_empty(), "a match saved between games loads, ready for a new island")
-	_check(str(GameConfig.seat_owners.get(1, "")) == "aaaa" and GameConfig.ctrl_of(2) == GameConfig.Ctrl.FRIEND,
-		"each crew remembers whose it was, and a crew the computer took over is theirs again")
+	_check(not GameConfig.load_game(path) and GameConfig.mode == GameConfig.Mode.COMPUTER,
+		"saving: an older version's online save doesn't load")
+	GameConfig.delete_save(path)
 	var me := GameConfig.player_id()
 	_check(me.length() >= 8 and GameConfig.player_id() == me, "this copy has a player id, and keeps it")
-	GameConfig.delete_save(GameConfig.online_save_path)
-	GameConfig.online_save_path = saved_path
 	GameConfig.reset()
 	GameConfig.mode = saved_mode
 
@@ -2116,32 +2103,6 @@ func _test_chests_diggable() -> void:
 					bad += 1
 				s.free()
 	_check(bad == 0, "chests: all %d on open meadow beside their X, reachable, one per X (%d not)" % [count, bad])
-
-## A player deletes a saved game from a server's list: it goes from theirs,
-## stays for a friend who played it, and goes for good with the last of them.
-func _test_forget_server_save() -> void:
-	var Saves: Script = load("res://scripts/server_saves.gd")
-	var folder := "user://smoke_forget_saves"
-	DirAccess.make_dir_recursive_absolute(folder)
-	for f in DirAccess.get_files_at(folder):
-		DirAccess.remove_absolute(folder.path_join(f))
-	var saves: RefCounted = Saves.new()
-	saves.open(folder, 30.0)
-	var owners_before: Dictionary = GameConfig.seat_owners.duplicate()
-	GameConfig.seat_owners = {0: "ann-id", 1: "ben-id"}
-	var id: String = Saves.new_id()
-	saves.save(id, {}, "Turn 2 of game 1", {0: "Ann", 1: "Ben"}, ["ben-id"])
-	GameConfig.seat_owners = owners_before
-	_check(saves.owns(id, "ann-id") and saves.owns(id, "ben-id"), "server saves: a game belongs to both its players")
-	_check(not saves.forget(id, "cat-id") and saves.has(id), "server saves: someone who wasn't in it can't delete it")
-	_check(saves.forget(id, "ann-id") and not saves.owns(id, "ann-id") and saves.owns(id, "ben-id")
-		and saves.mine(ServerFinder.back_key("ann-id")).is_empty() and saves.mine(ServerFinder.back_key("ben-id")).size() == 1,
-		"server saves: Ann deletes it from her list; Ben still has it")
-	var again: RefCounted = Saves.new()
-	again.open(folder, 30.0)
-	_check(again.owns(id, "ben-id") and not again.owns(id, "ann-id") and again.dropped_in(id) == ["ben-id"], "server saves: and it stays that way after a restart")
-	_check(not again.forget(id, "ben-id") and not again.has(id) and not FileAccess.file_exists(again.path_of(id)),
-		"server saves: when the last of its players deletes it, it's gone for good")
 
 func _test_dedicated_server() -> void:
 	var saved_mode := GameConfig.mode
@@ -2226,19 +2187,16 @@ func _test_server_list() -> void:
 		"server list: the question is padded, and a short one isn't answered")
 	var info := {"game": "pirates-plunder", "v": "0.8.0", "p": Net.PROTOCOL, "id": "abc", "name": "Homeserver", "port": 24680,
 		"state": "setup", "lobby": "players", "leader": "[i]Ana[/i]", "crews": 9, "people": 3, "taken": 2, "open": 1,
-		"length": 0, "mine": [{"id": "ab12cd34", "s": "Game 2, turn 5, with [b]Ana[/b]"}], "players": ["Ana", "Sam"], "most": 4,
+		"length": 0, "players": ["Ana", "Sam"], "most": 4,
 		"defaults": {"crews": 2, "size": 5, "length": 1, "difficulty": 1}}
 	var back := ServerFinder.parse_reply(ServerFinder.make_reply(info))
 	_check(back.state == "setup" and back.v == "0.8.0" and back.name == "Homeserver" and int(back.open) == 1 and back.players == ["Ana", "Sam"],
 		"server list: a server's answer reads back")
 	_check(back.leader == "iAna/i" and int(back.crews) == 4, "server list: names lose their BBCode, and numbers are kept in range")
-	_check(back.mine.size() == 1 and back.mine[0].id == "ab12cd34" and back.mine[0].s == "Game 2, turn 5, with bAna/b",
-		"server list: the asker's saved games read back, without BBCode")
 	_check(ServerFinder.query_key(q) == ServerFinder.back_key(GameConfig.player_id()) and ServerFinder.query_key(PackedByteArray([80, 80, 81, 49])) == "",
 		"server list: the question carries the asker's fingerprint (and an old one carries none)")
 	var crowd := info.duplicate(true)
 	crowd.players = ["A very long name one", "A very long name two", "A very long name tri", "A very long name for"]
-	crowd.mine = [{"id": "a", "s": "x".repeat(60)}, {"id": "b", "s": "y".repeat(60)}, {"id": "c", "s": "z".repeat(60)}]
 	crowd.name = "n".repeat(40)
 	var big := ServerFinder.make_reply(crowd)
 	_check(big.size() <= ServerFinder.REPLY_LIMIT and big.size() < ServerFinder.QUERY_SIZE and not ServerFinder.parse_reply(big).is_empty(),
@@ -2740,7 +2698,7 @@ func _test_kept_crews() -> void:
 	add_child(browser)
 	await _frames(2)
 	var srv := {"name": "isaac", "machine": "isaac", "address": "127.0.0.1:1", "v": GameConfig.version(), "state": "free", "keep": true,
-		"leader": "", "taken": 0, "open": 0, "crews": 2, "people": 0, "mine": [], "players": [], "back": [], "lobby": "players",
+		"leader": "", "taken": 0, "open": 0, "crews": 2, "people": 0, "players": [], "back": [], "lobby": "players",
 		"length": 1, "partner": -1, "most": 4, "defaults": {}}
 	browser.set("_crew_server", srv)
 	browser.crew_panel.visible = true

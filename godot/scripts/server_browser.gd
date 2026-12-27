@@ -3,8 +3,7 @@ extends Control
 ## Play on a Server: the servers this computer can reach, found through
 ## Tailscale (ServerFinder), plus any typed by hand. On a free server you can
 ## start a game, choosing its crews, how many are for players, the island and
-## the crew size; you lead it, and others pick that server here and join. On a
-## server with a saved match you can continue it instead. Check for Updates
+## the crew size; you lead it, and others pick that server here and join. Check for Updates
 ## asks the servers found for a newer version and, if one has it, updates
 ## from it, before you start or join anything. Your Crew keeps your crew
 ## (and campaign progress) on a server, to fetch on your other computers and
@@ -23,14 +22,12 @@ var start_panel: VBoxContainer
 var board_panel: VBoxContainer   # a server's Hall of Fame, when asked for
 var _board_for := {}             # the server it's for
 var crew_panel: VBoxContainer
-var wait_box: ServerLobbyBox
 var update_label: Label
 var update_bar: ProgressBar
 var _shown := ""          # what the list shows, so it's only rebuilt when that changes
 var _note := ""           # what Tailscale said
 var _scanned := false
 var _busy := false        # connecting, or connected and waiting
-var _forget_armed := "" ## a saved game whose Delete has been pressed once
 var _picked := {}         # the server a new game is being set up for
 var _ask := {}            # that game's settings
 var _update_peer := 0
@@ -131,9 +128,6 @@ func _ready() -> void:
 	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	status_label.custom_minimum_size = Vector2(700, 0)
 	centre.add_child(status_label)
-	wait_box = ServerLobbyBox.new()
-	wait_box.chosen = true # rejoining a saved match: our crew is already chosen
-	centre.add_child(wait_box)
 	update_label = _label("", 15)
 	update_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	update_label.custom_minimum_size = Vector2(700, 0)
@@ -240,8 +234,8 @@ func _look_up() -> void:
 func _redraw() -> void:
 	var servers := finder.servers()
 	var key := JSON.stringify(servers.map(func(s: Dictionary) -> Array:
-		return [s.address, s.v, s.state, s.leader, s.taken, s.open, s.crews, s.people, s.mine, s.players, s.back, s.get("via", ""), s.get("keep", false)]))
-	key += str(_busy) + str(start_panel.visible) + _forget_armed + str(crew_panel.visible)
+		return [s.address, s.v, s.state, s.leader, s.taken, s.open, s.crews, s.people, s.players, s.back, s.get("via", ""), s.get("keep", false)]))
+	key += str(_busy) + str(start_panel.visible) + str(crew_panel.visible)
 	if key != _shown:
 		_shown = key
 		for c in list_box.get_children():
@@ -333,40 +327,6 @@ func _server_row(s: Dictionary) -> Control:
 				b.disabled = true
 				buttons.add_child(b)
 	buttons.add_child(_button("Hall of Fame", func() -> void: _open_board(s)))
-	# This player's saved games there: continue one while the server is free.
-	var saved: Array = s.get("mine", [])
-	if not saved.is_empty():
-		var saved_head := _label("Your saved games here:" if str(s.state) == "free" else "Your saved games here (continue one once the server is free):", 14)
-		saved_head.modulate = Color(1, 1, 1, 0.75)
-		stack.add_child(saved_head)
-		for g in saved:
-			var game_row := HBoxContainer.new()
-			game_row.add_theme_constant_override("separation", 10)
-			var what := _label(str(g.s), 14)
-			what.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			what.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			game_row.add_child(what)
-			var id := str(g.id)
-			var b := _button("Continue", func() -> void: _go(s, {"continue": id}))
-			b.disabled = str(s.state) != "free"
-			game_row.add_child(b)
-			# Delete it: a second press to be sure. It goes from your list only;
-			# anyone else who played it keeps it.
-			var armed := _forget_armed == id
-			var gone := _button("Delete for good?" if armed else "Delete", func() -> void:
-				if _forget_armed == id:
-					_forget_armed = ""
-					_go(s, {"forget": id})
-				else:
-					_forget_armed = id
-					_redraw())
-			gone.name = "Delete" + id
-			if armed:
-				gone.add_theme_color_override("font_color", Color(1.0, 0.55, 0.45))
-			game_row.add_child(gone)
-			stack.add_child(game_row)
-			b.disabled = b.disabled or _busy or start_panel.visible or crew_panel.visible
-			gone.disabled = _busy or start_panel.visible or crew_panel.visible
 	for b in buttons.get_children():
 		if b is BaseButton:
 			b.disabled = b.disabled or _busy or start_panel.visible or crew_panel.visible
@@ -593,8 +553,8 @@ func _choice_row(text: String, names: Array, current: int, pick: Callable) -> Co
 
 # --- going there ---------------------------------------------------------------
 
-## Connect to `s`, asking to start a game (a Dictionary of settings), to
-## continue one of our saved games there ({"continue": id}), or to join the game there (null).
+## Connect to `s`, asking to start a game (a Dictionary of settings) or to
+## join the game there (null).
 func _go(s: Dictionary, request: Variant) -> void:
 	if Net.join_game(str(s.address)) != OK:
 		status_label.text = "That doesn't look like an address."
@@ -617,10 +577,6 @@ func _on_joined() -> void:
 		Net.leave()
 		status_label.text = "You're up to date: you have version %s." % GameConfig.version()
 		_redraw()
-		return
-	if Net.resuming:
-		# A saved match: our crew is already chosen. Wait here to set sail.
-		status_label.text = "Rejoined the saved match as the %s. Waiting for the others..." % GameConfig.team_name(GameConfig.my_team).to_upper()
 		return
 	get_tree().change_scene_to_file("res://scenes/Setup.tscn")
 

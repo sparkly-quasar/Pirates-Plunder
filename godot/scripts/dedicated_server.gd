@@ -25,7 +25,8 @@ extends Node
 ##    empty seats.
 ## Either way the lobby fills seats in turn order (NAVS, Pirates, ...), and a
 ## match runs game after game (coaching between, as in any online match)
-## until every player has left. Players can't join a match already under way.
+## until every player has left; then it's over, and nothing of it is kept.
+## Players can't join a match already under way.
 ##
 ## Players' server lists find it by asking on the STATUS port (the game's
 ## port + 1): a small UDP question, answered with what it's doing (see
@@ -71,14 +72,13 @@ const OPTIONS := {
 	"choose-seconds": [300.0, "Time a player has to choose their crew in the lobby."],
 	"join-seconds": [120.0, "Time a copy may stay connected without a seat (a different version, say) unless it's downloading an update."],
 	"load-seconds": [90.0, "Time everyone has to load the island; anyone slower is replaced by the computer."],
-	"rejoin-seconds": [120.0, "When a player loses their connection mid-game, how long the game waits, paused, for them to come back before asking the others whether to give their crew to the computer, keep waiting, or save the game for later. 0: the computer takes over at once."],
+	"rejoin-seconds": [120.0, "When a player loses their connection mid-game, how long the game waits, paused, for them to come back before asking the others whether to give their crew to the computer, keep waiting, or end the game. If they were the last player here, the match is held this long and then over. 0: the computer takes over at once."],
 	"ready-seconds": [300.0, "Time between games before the next island starts without waiting for everyone to finish coaching. 0: wait for everyone."],
 	"downloads": ["", "Folder of release downloads to update older copies from: <folder>/<version>/PiratesPlunder-mac.zip and PiratesPlunder-windows.exe. Empty: the 'downloads' folder beside the server, which tools/package.sh fills."],
-	"saves": ["user://server-saves", "Folder for saved games. A match is saved at every turn and after every game, and when its players have all gone; each player's server list offers their own saved games to continue. -: keep none."],
-	"save-days": [30.0, "Saved games older than this many days are deleted. 0: kept until each player has three newer ones."],
+	"saves": ["user://server-saves", "Folder for what the server keeps: the Hall of Fame, players' crews (keep-crews) and downloaded updates. Games aren't saved: a match lasts as long as people are playing it. -: keep no crews, and the rest in user://."],
 	"auto-update": [true, "Look for a newer version in the game's public releases on GitHub (every update-hours, and when a newer copy tries to join) and, while nobody is connected, download it, check it, and restart into it, with the same settings. Needs the server started by run.sh (Docker and systemd do). false: stay on this version."],
 	"update-hours": [1.0, "How often auto-update looks for a newer version."],
-	"updates": ["", "Folder auto-update keeps downloaded versions in. Empty: 'updates' in the saves folder (with Docker, in its volume), or user://updates when no saves are kept."],
+	"updates": ["", "Folder auto-update keeps downloaded versions in. Empty: 'updates' in the saves folder (with Docker, in its volume), or user://updates without one."],
 	"keep-crews": [true, "Keep players' crews (and campaign progress) in a 'crews' folder inside the saves folder, so they can fetch them on another computer or a phone (Play on a Server > Your Crew). Needs saves."],
 	"crew-days": [365.0, "A kept crew nobody has saved or fetched for this many days is deleted. 0: kept (the server keeps at most 500, dropping the ones untouched longest)."],
 	"tick": [30, "Frames per second the server runs at. Turn-based, so 30 is plenty, and it spares the CPU."],
@@ -112,7 +112,6 @@ var ready_seconds := 300.0
 var rejoin_seconds := 120.0
 var downloads := ""
 var saves := ""
-var save_days := 30.0
 var keep_crews := true
 var crew_days := 365.0
 var tick := 30
@@ -137,20 +136,16 @@ var _game_since := 0.0
 var _load_checked := false
 var _over_since := -1.0
 var _forced := false
-var _saved_at := []     # the [turn, crew] last saved to the campaign
 var _paused_for := 0.0
 var _match_games := 0
 var _filling := false   # the countdown ran out and the computer is taking the empty seats
 var _sailing := false   # the leader set sail and the computer is taking the empty seats
 var _game_open := false # a lobby or a match (lobby=players: false while free)
-var _games: RefCounted = preload("res://scripts/server_saves.gd").new() # saved games (scripts/server_saves.gd)
 var _board: RefCounted = preload("res://scripts/server_board.gd").new() # the Hall of Fame (scripts/server_board.gd)
 var _crews: RefCounted = preload("res://scripts/crew_store.gd").new() # players' crews, kept for their other devices
 var _crew_minute := [0, 0] # [the minute, crew errands in it], so codes and passwords can't be tried by the thousand
-var _save_id := ""      # the saved game this match is kept as
-var _names := {}        # crew -> its player's name, for the saved game's line
-var _saved_for_later := false # its players chose to save it and stop
-var _ended := false # its players chose to end it: nothing kept
+var _ended := false     # its players chose to end it
+var _holding := false   # everyone has gone, but someone may be on their way back in
 var _leader := 0        # lobby=players: the peer who started the game, or took it over
 var _status: PacketPeerUDP = null
 var _web_status: Node = null # answers browsers' server lists (scripts/web_status.gd)
@@ -182,7 +177,7 @@ func _ready() -> void:
 	Net.gatekeeper = _gate
 	Net.guest_waiting.connect(func(team: int) -> void:
 		_log("The %s' player is gone (lost their connection, or left); the game waits %ds for them to come back." % [GameConfig.team_name(team), int(rejoin_seconds)]))
-	Net.decision_asked.connect(func(names: String, _can_save: bool) -> void:
+	Net.decision_asked.connect(func(names: String) -> void:
 		var info: Dictionary = Net.decision_info
 		if bool(info.get("first", false)):
 			_log("%s %s; asking the other players what to do." % [names, str(info.get("gone", "lost the connection"))])
@@ -267,10 +262,8 @@ func _ready() -> void:
 				page.free()
 				_log("Couldn't open TCP port %d to hand out the game for web browsers." % page_port)
 	if saves != "":
-		if _games.open(saves, save_days) == OK:
-			_log("Keeps saved games in %s (%d there now)." % [ProjectSettings.globalize_path(saves), _games.count()])
-		else:
-			_log("Couldn't write to %s for saved games, so none are kept. Check that the server's user can write there (with Docker, see Saved games in SERVER.md)." % ProjectSettings.globalize_path(saves))
+		if not _can_write(saves):
+			_log("Couldn't write to %s, so players' crews aren't kept, and the Hall of Fame goes in user:// instead. Check that the server's user can write there (with Docker, see The saves folder in SERVER.md)." % ProjectSettings.globalize_path(saves))
 			saves = ""
 	_board.open(saves)
 	_log("Keeps a Hall of Fame in %s (%d player%s so far)." % [ProjectSettings.globalize_path(_board.path), _board.players.size(), "" if _board.players.size() == 1 else "s"])
@@ -281,7 +274,6 @@ func _ready() -> void:
 			_log("Couldn't write to %s, so players' crews aren't kept." % ProjectSettings.globalize_path(saves.path_join("crews")))
 	Net.crew_keeper = _keep_crew
 	Net.wait_seconds = rejoin_seconds
-	Net.save_for_later = _save_for_later if saves != "" else Callable()
 	Net.end_game = _end_game_now
 	if lobby_mode == "players":
 		_go_free()
@@ -333,7 +325,6 @@ func _read_options() -> void:
 	saves = _opt("saves")
 	if saves == "-":
 		saves = ""
-	save_days = maxf(_opt("save-days"), 0.0)
 	keep_crews = _opt("keep-crews")
 	crew_days = maxf(_opt("crew-days"), 0.0)
 	tick = clampi(_opt("tick"), 5, 120)
@@ -406,11 +397,8 @@ func _pick(key: String, names: Array, fallback: int) -> int:
 # --- the lobby -------------------------------------------------------------------
 
 ## A fresh lobby on a new island, for the next match: with `game`'s settings
-## (a player's, already checked by _clean_request()) or else the server's own;
-## or saved game `save_id` instead. With `only`, just those players' crews
-## wait for them (a game saved when its players lost their connection, opened
-## again for whoever is back first); the computer sails the rest.
-func _open_lobby(game := {}, save_id := "", only := []) -> void:
+## (a player's, already checked by _clean_request()) or else the server's own.
+func _open_lobby(game := {}) -> void:
 	var n := int(game.get("crews", crews))
 	var players := int(game.get("seats", seats))
 	var size := int(game.get("size", crew_size))
@@ -427,30 +415,16 @@ func _open_lobby(game := {}, save_id := "", only := []) -> void:
 		GameConfig.controllers[t] = GameConfig.Ctrl.HUMAN if t < players else GameConfig.Ctrl.COMPUTER
 		GameConfig.team_counts[t] = GameConfig.balanced_counts(size)
 	GameConfig.new_match() # sized for this many crews
-	var campaign: bool = save_id != "" and _games.has(save_id) and GameConfig.load_game(_games.path_of(save_id))
-	if campaign and not only.is_empty():
-		for t in GameConfig.seat_owners.keys():
-			if not only.has(str(GameConfig.seat_owners[t])):
-				GameConfig.controllers[t] = GameConfig.Ctrl.COMPUTER
-	_save_id = save_id if campaign else _games.new_id()
-	_saved_for_later = false
 	_ended = false
-	_names = _games.names_of(save_id) if campaign else {}
-	GameConfig.mode = GameConfig.Mode.SERVER
+	_holding = false
 	Net.reopen()
-	Net.resuming = campaign
 	Net.game_server = null # the last game's scene goes with the change below
 	_reset_lobby()
 	_game_open = true
 	get_tree().change_scene_to_file(IDLE_SCENE)
-	if campaign:
-		_match_games = GameConfig.match_games
-		_log("Lobby open, continuing saved game %s (%s%s). Returning players get their own crews back." % [
-			_save_id, GameConfig.save_summary(_games.path_of(_save_id)), "" if GameConfig.resume.is_empty() else ", partway through a game"])
-	else:
-		_log("Lobby open on island #%d%s. Waiting for players." % [GameConfig.island_seed,
-			(", 2 v 2: %s" % GameConfig.sides_text()) if GameConfig.two_v_two()
-				else (", Battle Royale, %d rounds%s" % [GameConfig.br_rounds, ", Vega every round" if GameConfig.br_vega else ""]) if GameConfig.battle_royale else ""])
+	_log("Lobby open on island #%d%s. Waiting for players." % [GameConfig.island_seed,
+		(", 2 v 2: %s" % GameConfig.sides_text()) if GameConfig.two_v_two()
+			else (", Battle Royale, %d rounds%s" % [GameConfig.br_rounds, ", Vega every round" if GameConfig.br_vega else ""]) if GameConfig.battle_royale else ""])
 
 ## lobby=players: no game here. The next player to pick this server starts one.
 func _go_free() -> void:
@@ -461,8 +435,9 @@ func _go_free() -> void:
 	_reset_lobby()
 	_game_open = false
 	get_tree().change_scene_to_file(IDLE_SCENE)
-	_save_id = ""
-	_log("Free: waiting for someone to start a game here, or continue a saved one.")
+	_ended = false
+	_holding = false
+	_log("Free: waiting for someone to start a game here.")
 
 func _reset_lobby() -> void:
 	_countdown = -1.0
@@ -473,54 +448,19 @@ func _reset_lobby() -> void:
 	_match_games = 0
 	_leader = 0
 
-## What a player who deleted a saved game is told (the server list shows it).
-const FORGOT := "Deleted: that saved game is gone from this server."
-const FORGOT_SHARED := "Deleted from your list. The others who played it still have it."
-
 ## Net asks this before seating someone (Net.gatekeeper). With lobby=players a
 ## free server lets in only someone starting a game, who leads it; once a game
 ## is open anyone may join it, and Net seats them if there's room.
 func _gate(id: int) -> String:
 	var ask: Variant = Net.updater.request_of(id)
-	var me := Net.updater.player_of(id)
-	# Deleting one of their saved games from their list (any time, even with
-	# a game going): only one they were in. They're then sent away with
-	# what happened, which their server list shows.
-	if ask is Dictionary and ask.has("forget"):
-		var fid := str(ask["forget"])
-		if saves == "" or not _games.owns(fid, me):
-			return "That saved game isn't on this server any more."
-		var kept: bool = _games.forget(fid, me)
-		_log("%s deleted saved game %s from their list%s." % [_who(id), fid, " (the others in it keep it)" if kept else ""])
-		return (FORGOT_SHARED if kept else FORGOT)
 	if Net.match_started:
 		return "" # Net seats them if their crew is waiting for them, or tells them the game is under way
-	# Continuing a saved game: one they chose from their list, or (a copy that
-	# lost its connection and is reconnecting by itself) the one that was
-	# saved when everyone had gone.
-	var sid := ""
-	var auto: bool = ask is String and ask == "rejoin"
-	if auto:
-		sid = _games.dropped_by(me, REJOIN_WINDOW) if saves != "" else ""
-		if sid == "":
-			if not _game_open:
-				return "Your game isn't on this server any more."
-			ask = null # a new lobby since: just join it
-	elif ask is Dictionary and ask.has("continue"):
-		sid = str(ask["continue"])
-		if not _games.owns(sid, me):
-			return "That saved game isn't on this server any more."
-	elif ask is String and ask == "continue": # copies before 0.10
-		sid = _games.newest_of(me) if saves != "" else ""
-		if sid == "":
-			return "There's no saved game of yours on this server."
-	if sid != "":
-		if _game_open and (lobby_mode == "players" or not Net.guests.is_empty()):
-			return "Someone has started a game on this server meanwhile. Continue yours from the server list once it's free."
-		_open_lobby({}, sid, _games.dropped_in(sid) if auto else [])
-		_leader = id
-		_log("%s %s saved game %s." % [_who(id), "is back, reopening" if auto else "continues", sid])
-		return ""
+	if ask is String and ask == "rejoin":
+		# A copy that lost its connection, getting back in by itself, but the
+		# match it was in is over.
+		if not _game_open:
+			return "Your game isn't on this server any more."
+		ask = null # a new lobby since: just join it
 	if lobby_mode == "always":
 		return "" # Net seats them, or tells them the lobby is full
 	if _game_open:
@@ -566,8 +506,6 @@ func _on_sail_requested(id: int) -> void:
 	_sailing = true
 	Net.fill_open_seats() # its seats_changed starts the match
 	_sailing = false
-	if not Net.match_started and not _waiting_for().is_empty():
-		_log("%s asked to set sail; the saved game waits for %s." % [_who(id), " and ".join(_waiting_for())])
 
 ## The player who leads after the leader left: whoever sails the earliest crew.
 func _next_leader() -> int:
@@ -588,15 +526,7 @@ func _send_lobby() -> void:
 			"name": Net.updater.name_of(id) if id != 0 else "", "ready": Net.has_chosen(t),
 			"captain": id != 0 and Net.updater.is_captain(id)})
 	Net.send_lobby({"leader": int(Net.guests.get(_leader, -1)), "seats": out, "auto": lobby_mode == "always",
-		"waiting": _waiting_for(), "switch": not Net.resuming})
-
-## A saved game reopened: the names of the players it's waiting for.
-func _waiting_for() -> Array:
-	var out := []
-	for t in Net.owners_missing():
-		var n := str(_names.get(t, _names.get(str(t), "")))
-		out.append(n if n != "" else "the %s' player" % GameConfig.team_name(t))
-	return out
+		"switch": true})
 
 ## "Ana (player 3)", or "Player 3" for a copy that didn't say its name.
 func _who(id: int) -> String:
@@ -642,25 +572,18 @@ func _on_versions_differ(id: int, version: String, newer: bool, _can_get: bool) 
 
 func _on_seats_changed() -> void:
 	if Net.match_started:
-		_note_names()
-		if Net.guests.is_empty():
-			# Everyone has gone. The game is saved for them (unless they chose to
-			# save it for later just now, which did), and the server is free.
-			# Those who lost their connection go straight back into it if
-			# their game reconnects; anyone can continue it from their list.
-			var dropped: Array = Net.away.values().map(func(p: Variant) -> String: return str(p))
-			if _ended:
-				# They ended it: nothing kept, not even the save made as it went.
-				if _games.has(_save_id):
-					_games.delete(_save_id)
-				_end_match("its players ended it")
-				return
-			if not _saved_for_later:
-				_save_match(dropped)
-			if _games.has(_save_id):
-				_log("The game is saved as %s (%s)%s." % [_save_id, GameConfig.save_summary(_games.path_of(_save_id)),
-					(", for players who lost their connection to come back to") if not dropped.is_empty() else ""])
-			_end_match("every player has gone" if not dropped.is_empty() else "every player has left")
+		if not Net.guests.is_empty():
+			_holding = false
+		elif _ended:
+			_end_match("its players ended it")
+		elif Net.anyone_coming_back():
+			# The last one here lost their connection: they get a while to
+			# come back (see _process) before the match is over.
+			if not _holding:
+				_holding = true
+				_log("Nobody is connected; holding the match up to %ds for whoever lost their connection." % int(rejoin_seconds))
+		else:
+			_end_match("every player has left")
 		return
 	if lobby_mode == "players" and _game_open:
 		if Net.guests.is_empty():
@@ -757,6 +680,9 @@ func _process(delta: float) -> void:
 	_auto_update_tick(now)
 	if not Net.match_started:
 		_lobby_clocks(now, delta)
+	elif _holding and Net.guests.is_empty() and not Net.anyone_coming_back():
+		_holding = false
+		_end_match("nobody came back")
 	_stragglers(now)
 	var gs: GameServer = Net.game_server
 	if gs != null and is_instance_valid(gs):
@@ -799,7 +725,6 @@ func _game_clocks(gs: GameServer, now: float, delta: float) -> void:
 		_load_checked = false
 		_over_since = -1.0
 		_forced = false
-		_saved_at = []
 		_paused_for = 0.0
 		_match_games += 1
 		_log("Game %d of this match is loading (island #%d, %s)." % [_match_games, gs.grid.island_seed, GameConfig.turn_limit_text(GameConfig.turn_seconds)])
@@ -814,7 +739,6 @@ func _game_clocks(gs: GameServer, now: float, delta: float) -> void:
 	if gs.won:
 		if _over_since < 0.0:
 			_over_since = now
-			_save_match()
 			_record_game(gs)
 			var result := "nobody won"
 			if gs.winner == GameServer.DRAW:
@@ -844,11 +768,6 @@ func _game_clocks(gs: GameServer, now: float, delta: float) -> void:
 			gs.announce(-1, "The pause ran out after %ds, so the game carries on." % int(pause_seconds))
 	if not gs.paused:
 		_paused_for = 0.0
-	# A campaign is saved whenever the turn passes, so a restart loses little.
-	var at := [gs.turn, gs.current_team]
-	if at != _saved_at:
-		_saved_at = at
-		_save_match()
 
 ## Answers the questions players' server lists send to the status port (see
 ## ServerFinder): what's going on here. At most a few answers a second to any
@@ -873,7 +792,7 @@ func _answer_lists() -> void:
 		if ServerFinder.is_board_query(packet):
 			_status.put_packet(ServerFinder.make_board_reply(_board.board_info(ServerFinder.query_key(packet))))
 		else:
-			_status.put_packet(ServerFinder.make_reply(_status_info(ServerFinder.query_key(packet))))
+			_status.put_packet(ServerFinder.make_reply(_status_info()))
 
 ## A game's over: everyone still sailing their crew at the end gets it added
 ## to their Hall of Fame row, and after a Battle Royale's last round, the
@@ -893,7 +812,7 @@ func _record_game(gs: GameServer) -> void:
 			_log("%s takes the Battle Royale title." % str(r.name))
 
 ## What a server list is told (ServerFinder.parse_reply() lists the keys).
-func _status_info(key := "") -> Dictionary:
+func _status_info() -> Dictionary:
 	var state := "free"
 	if Net.match_started:
 		state = "playing"
@@ -926,7 +845,6 @@ func _status_info(key := "") -> Dictionary:
 		"partner": GameConfig.partner if _game_open else GameConfig.FREE_FOR_ALL,
 		"royale": GameConfig.royale_state() if _game_open else {},
 		"turn": GameConfig.turn_seconds if _game_open else int(turn_seconds),
-		"mine": _games.mine(key) if saves != "" else [],
 		"keep": _crews.enabled(), # keeps players' crews (Your Crew)
 		"players": players,
 		# Who may come back into their crew (by a fingerprint of their player
@@ -969,49 +887,9 @@ func _keep_crew(id: int, ask: Dictionary) -> Dictionary:
 			_log("Kept %s's crew: %s." % [_who(id), GameConfig.bundle_summary(kept)])
 			return {"ok": true, "op": "put", "kept": kept}
 	return {"ok": false, "why": "This server didn't understand that."}
-# --- saved games ------------------------------------------------------------------
 
-## A player who's back after losing their connection is put straight back
-## into a game saved when everyone had gone, within this many seconds.
-const REJOIN_WINDOW := 1800.0
-
-## Keeps the match on disk as saved game _save_id: the game in progress if
-## there is one, else the match between games. People walking or digging just
-## stop where they are, and a fight not yet settled is called off, when it's
-## picked up again. `dropped`: the players who lost their connection.
-func _save_match(dropped: Array = []) -> void:
-	if saves == "" or _save_id == "":
-		return
-	var gs: GameServer = Net.game_server
-	var playing := gs != null and is_instance_valid(gs) and gs.started and not gs.won
-	var summary: String
-	if playing:
-		summary = "Game %d, turn %d" % [GameConfig.match_games + 1, gs.turn]
-	elif GameConfig.match_games > 0:
-		summary = "After %d game%s" % [GameConfig.match_games, "" if GameConfig.match_games == 1 else "s"]
-	else:
-		return # nothing played yet
-	_note_names()
-	_games.save(_save_id, gs.save_state() if playing else {}, summary, _names, dropped)
-
-## Players' names by crew, for the saved game's line in their lists.
-func _note_names() -> void:
-	for id in Net.guests:
-		var n := Net.updater.name_of(int(id))
-		if n != "":
-			_names[int(Net.guests[id])] = n
-
-## The players chose to save the game for later (Net asks, see Net.decide()):
-## save it, and send everyone away saying how to pick it up again.
-func _save_for_later(who: String) -> void:
-	_save_match()
-	_saved_for_later = true
-	_log("%s saved the game for later, as %s." % [who, _save_id])
-	for id in Net.guests.keys():
-		_kick(int(id), "%s saved the game for later. Continue it from Play on a Server; everyone comes back into their own crew." % who)
-
-## Someone chose to end the game: everyone is sent away, and nothing is kept
-## (see _on_seats_changed).
+## Someone chose to end the game: everyone is sent away, and the match
+## is over (see _on_seats_changed).
 func _end_game_now(who: String) -> void:
 	_ended = true
 	_log("%s ended the game." % who)
@@ -1019,6 +897,20 @@ func _end_game_now(who: String) -> void:
 		_kick(int(id), "%s ended the game." % who)
 
 # --- helpers ---------------------------------------------------------------------
+
+## Whether the server can keep files in `folder`, made if it isn't there. The
+## folder existing isn't enough: a Docker volume owned by root, say, is there
+## but nothing could be written. So it writes a file to be sure.
+func _can_write(folder: String) -> bool:
+	var where := ProjectSettings.globalize_path(folder)
+	DirAccess.make_dir_recursive_absolute(where)
+	var probe := where.path_join(".write-test")
+	var f := FileAccess.open(probe, FileAccess.WRITE)
+	if f == null:
+		return false
+	f.close()
+	DirAccess.remove_absolute(probe)
+	return true
 
 func _kick(id: int, why: String) -> void:
 	if _kicked.has(id):

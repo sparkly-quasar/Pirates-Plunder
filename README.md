@@ -58,8 +58,8 @@ Inspired by the 1996 PC game *Richard Carr's Treasure Island*, and built with
   Fighter, Swordsman), a new recruit with every win, and one-to-one coaching
   between islands.
 - **Multiplayer for up to four crews:** on one computer, friend to friend,
-  or on a server you leave running. Free-for-all or 2v2, with chat, saved
-  matches and automatic reconnecting. Pick your crew, and roll a die for the
+  or on a server you leave running. Free-for-all or 2v2, with chat
+  and automatic reconnecting. Pick your crew, and roll a die for the
   first move.
 - **Your crew on every device:** keep it on a server and bring it to another
   computer, a phone or a browser, with a name and password.
@@ -208,9 +208,10 @@ a bar of big buttons stands in for the keys.
 - **A pause holds:** pause an online game and it stays paused until you
   resume it, or until every other player votes to carry on from their menu.
 - **Chat** to everyone, or in 2v2 just to your side (press **T**).
-- **Online matches save** after every game, and **Continue Online Match**
-  picks one up again with each friend's crew. A lost connection reconnects
-  by itself; with friends, the game pauses while you're gone.
+- **An online match lasts as long as people are playing it.** A lost
+  connection reconnects by itself, and the game pauses while you're gone;
+  once everyone has left, the match is over. (Single-player games, and games
+  shared on one computer, can be saved.)
 - **Hall of Fame:** each server keeps every player's lifetime record there
   (games, wins, Battle Royale titles, chests aboard, captures). Press **Hall
   of Fame** beside a server in Play on a Server.
@@ -245,8 +246,8 @@ each side and the X's laid out so no crew starts closer to the treasure than
 the others. With three or four crews you win once nobody can catch you, and
 a scoreboard shows who's leading.
 
-Press **Esc** in a game to **Save Game** into one of three slots. **Continue**
-on the main menu picks up the newest save; **Saved Games** lists all three.
+Press **Esc** in a game on your own computer to **Save Game** into one of
+three slots (online games aren't saved). **Continue** on the main menu picks up the newest save; **Saved Games** lists all three.
 
 On a Mac or Windows the game opens in a big window the first time, and after
 that the way you left it: the same size and place, or full screen.
@@ -266,8 +267,7 @@ playing), and brings older copies up to date as they connect.
 - **For anyone:** a small Linux VPS, Docker, and Caddy for HTTPS. Follow
   [A public server, step by step](godot/SERVER.md#a-public-server-step-by-step).
 
-Every setting, and how saving, the Hall of Fame and updates work on a
-server, is in [godot/SERVER.md](godot/SERVER.md).
+Every setting, and how the Hall of Fame and updates work on a server, is in [godot/SERVER.md](godot/SERVER.md).
 
 ## For developers
 

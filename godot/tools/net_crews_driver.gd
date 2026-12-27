@@ -4,8 +4,9 @@ extends Node
 # See net_test.gd. Not shipped.
 #
 # The host waits for both friends, the crews take a full round of turns across
-# the network, then the Corsairs' player quits and the computer takes over
-# their crew while the game carries on. Each player's Your Crew names (not
+# the network, then the Corsairs' player quits: the game pauses, both players
+# left are asked what to do, and the host gives that crew to the computer, so
+# the game carries on. Each player's Your Crew names (not
 # their skills) land with them: the host's Scout "Anne", the Pirates' trained
 # Scout "Cy" (who also asks for "Anne", already the NAVS'); the Corsairs'
 # player has no crew, so theirs get the usual names.
@@ -18,11 +19,13 @@ const B := Character.Team.BUCCANEERS
 
 var role := "crews-host"
 var failures := 0
+var _asked := 0 # times we've been asked what to do about a player who's gone
 
 func _ready() -> void:
 	get_tree().create_timer(240.0).timeout.connect(func() -> void:
 		print("  [FAIL] %s timed out" % role)
 		_finish(false))
+	Net.decision_asked.connect(func(_names: String) -> void: _asked += 1)
 	match role:
 		"crews-host":
 			await _host()
@@ -64,15 +67,18 @@ func _host() -> void:
 	_check(true, "host: the Pirates' player ended their turn")
 	await _until(func() -> bool: return s.current_team == B, 90.0)
 	_check(true, "host: the Corsairs' player ended their turn")
-	await _until(func() -> bool: return s.current_team == N, 120.0)
-	_check(s.turn == 2, "host: the computer's Buccaneers ended theirs, and it's round 2")
 
-	# --- the Corsairs' player has quit: the computer takes over ---
-	await _until(func() -> bool: return Net.guests.size() == 1, 60.0)
-	await get_tree().process_frame
+	# --- the Corsairs' player quits: we're asked, and the computer takes over ---
+	await _until(func() -> bool: return _asked > 0, 60.0)
+	_check(s.paused and str(Net.decision_info.get("gone", "")) == "left the game" and not s.is_computer(C),
+		"host: the Corsairs' player left; the game waits while we're asked what to do")
+	Net.choose("replace")
+	await _until(func() -> bool: return s.is_computer(C) and not s.paused, 10.0)
 	_check(s.is_computer(C) and s.get_parent().has_node("ComputerPlayer2"),
 		"host: the Corsairs' player left, and the computer took over their crew")
 	_check(not s.won, "host: the game carries on without them")
+	await _until(func() -> bool: return s.current_team == N, 120.0)
+	_check(s.turn == 2, "host: the computer's Buccaneers ended theirs, and it's round 2")
 	s.intent(N, "end_turn")
 	await _until(func() -> bool: return s.current_team == N, 200.0)
 	_check(s.turn == 3, "host: a second round with the computer sailing the Corsairs")
@@ -116,6 +122,7 @@ func _guest(team: int, delay: float) -> void:
 		_finish(failures == 0) # quit mid-game; the computer should take over
 		return
 	await _until(func() -> bool: return s.current_team == team and s.turn == 2, 150.0)
+	_check(_asked == 1, "%s: we were asked about the Corsairs' player too" % who)
 	_check(s.is_computer(C), "%s: told the computer sails the Corsairs now" % who)
 	s.intent(team, "end_turn")
 	await _until(func() -> bool: return s.won, 200.0)

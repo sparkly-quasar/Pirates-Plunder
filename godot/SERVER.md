@@ -41,9 +41,9 @@ It runs one match at a time:
    with a **dice roll**: every crew rolls a die and the highest moves first
    (the computer rolls for its crews; after 20 seconds the game rolls for
    anyone who hasn't; a tie for the highest rolls again).
-4. **When every player has gone**, the game is saved for them and the server
-   is free again. Each player's server list offers their saved games to
-   **Continue** (see Saved games, below).
+4. **When every player has left**, the match is over and the server is free
+   again. Games aren't saved. (If the last player's connection dropped, the
+   server holds the match for `rejoin-seconds` first, in case they come back.)
 
 With `lobby=always` it works as 0.7.0 did instead: a lobby with the server's
 own settings is always open, and it sets sail once every seat is taken, or
@@ -135,11 +135,10 @@ suits Docker. A value on the command line wins over the environment.
 | `choose-seconds` | 300 | How long a player has to choose a crew in the lobby. |
 | `join-seconds` | 120 | How long a copy can stay connected without a seat (a wrong version, for example), unless it is downloading an update from the server. |
 | `load-seconds` | 90 | How long everyone has to load the island. The computer replaces anyone slower. |
-| `rejoin-seconds` | 120 | When a player loses their connection or leaves mid-game, the others are asked at once what to do (carry on with the computer sailing that crew, wait, end the game with nothing kept, or save it for later), and the game waits, paused, for this long. If nobody answers by then they're asked once more, and 30 seconds later the computer takes over by itself. 0 means the computer takes over their crew at once. |
+| `rejoin-seconds` | 120 | When a player loses their connection or leaves mid-game, the others are asked at once what to do (carry on with the computer sailing that crew, wait, or end the game), and the game waits, paused, for this long. If nobody answers by then they're asked once more, and 30 seconds later the computer takes over by itself. If nobody else is connected, the match is held this long and then over. 0 means the computer takes over their crew at once. |
 | `ready-seconds` | 300 | Time between games. After that the next island starts even if someone is still coaching, and their unspent sessions carry over. 0 means wait for everyone. |
 | `downloads` | (beside it) | A folder of release downloads, so older copies can update themselves from the server. By default, the `downloads` folder next to the server, which `package.sh` fills. See below. |
-| `saves` | user://server-saves | The folder for saved games (see Saved games, below); `-` keeps none. Run from source, `user://` is Godot's data folder for the game (on Linux `~/.local/share/godot/app_userdata/Pirates Plunder/`). |
-| `save-days` | 30 | Saved games older than this many days are deleted. 0 keeps them until each of their players has three newer ones. |
+| `saves` | user://server-saves | The folder for what the server keeps: the Hall of Fame, players' crews and downloaded updates (see The saves folder, below). Games aren't saved. `-` keeps no crews, and puts the rest in `user://`. Run from source, `user://` is Godot's data folder for the game (on Linux `~/.local/share/godot/app_userdata/Pirates Plunder/`). |
 | `auto-update` | true | Keep the server on the newest version by itself: it looks in the game's public releases on GitHub every `update-hours` (and as soon as a newer copy tries to join), downloads a newer server package, checks it against the release's fingerprints, and once nobody is connected, restarts into it with the same settings. Needs the server started by `run.sh`, as the Docker image and `pirates-plunder.service` do. `false` stays on this version. See How updating works. |
 | `update-hours` | 1 | How often auto-update looks for a newer version. |
 | `updates` | (in saves) | Where auto-update keeps the versions it downloads (about 330 MB each; it keeps only the one it's running). By default `updates` inside the saves folder, so Docker's volume keeps it. |
@@ -197,13 +196,13 @@ mv server server-old                          # keep it until the new one runs
 tar -xzf PiratesPlunder-server-linux.tar.gz   # a fresh server/
 diff server-old/docker-compose.yml server/docker-compose.yml  # put back settings you changed
 cd server && docker compose up -d --build
-docker compose logs --tail 20                 # the new version, and "Keeps saved games"
+docker compose logs --tail 20                 # the new version, and "Keeps a Hall of Fame"
 rm -rf ../server-old                          # once it's running
 ```
 
 Keep the folder's name `server`. Compose names the saves volume after the
-folder (`server_saves`), so a folder with another name would start with no
-saved games.
+folder (`server_saves`), so a folder with another name would start with an
+empty Hall of Fame and no kept crews.
 
 **With systemd**, no Docker: follow the steps at the top of
 `pirates-plunder.service`.
@@ -324,8 +323,8 @@ sudo docker compose up -d --build
 sudo docker compose logs --tail 20     # its version, its name, and the ports it listens on
 ```
 
-It starts again by itself after a reboot, and keeps saved games and the
-Hall of Fame in a Docker volume.
+It starts again by itself after a reboot, and keeps the Hall of Fame
+and players' crews in a Docker volume.
 
 **6. Open the game's ports.** Desktop players connect over UDP:
 
@@ -381,10 +380,9 @@ Their game tries to reconnect by itself for two minutes whenever the
 connection drops partway through a match.
 
 **Playing alone** (against the computer, or the last player left): the
-moment their connection drops, the game is **saved for them** and the server
-is free for others. If their game reconnects, the server opens it again and
-they're straight back where they were. If not, their server list offers it
-under **Your saved games here: Continue** (once the server is free).
+server holds the match, paused, for `rejoin-seconds` (2 minutes). If their
+game reconnects in time they're straight back where they were. If not, the
+match is over and the server is free for others.
 
 **With other players**: the game **pauses**, and everyone sees "Waiting for
 them to come back" counting down from `rejoin-seconds` (2 minutes). If they
@@ -396,16 +394,12 @@ asked, and whoever answers first decides:
   stands; between games they go to the coaching). The list offers **Rejoin
   Your Crew**.
 - **Keep waiting**, another `rejoin-seconds`.
-- **Save the game for later.** Everyone is sent to the server list, where
-  the game is in each player's saved games. Whoever continues it leads it;
-  the others join and come back into their own crews, and the leader can set
-  sail without anyone who doesn't.
+- **End the game** for everyone.
 
 If their old connection is still hanging on when they reconnect, the new one
 takes over from it. Players who leave on purpose (back to the menu) aren't
 waited for: the computer takes their crew at once. Player-hosted games (Play
-Direct) work the same way; saving for later there saves to the host's
-**Continue Online Match**.
+Direct) work the same way, for as long as the host is there.
 
 ## Players in a web browser, and on phones
 
@@ -568,30 +562,20 @@ downloads/0.7.0/PiratesPlunder-windows.exe
 
 `package.sh` puts them there. To use another folder, set `downloads`.
 
-## Saved games
+## The saves folder
 
-The server keeps every match in the `saves` folder (`PP_SAVES`), one file
-each (`<id>.cfg`): its score and coached crews, the game in progress, and
-who sailed which crew. It saves whenever the turn passes, after every game,
-and when everyone has gone, so a restart or an update loses almost nothing.
+The server keeps three things in the `saves` folder (`PP_SAVES`): the Hall of
+Fame, players' crews for their other devices (`crews/`), and the versions
+auto-update downloads (`updates/`). It doesn't save games: a match lasts as
+long as people are playing it, so restarting the server ends one that's under
+way.
 
-A saved game belongs to the players who played it. Each player's server list
-shows their own (up to three, newest first, with when and who: "Game 2,
-turn 5, with Ann and Ben"), and any of them can **Continue** one while the
-server is free; the others come back into their own crews. A reopened saved
-game waits for the players who sailed it: their crews are kept for them
-(nobody else can take one, and the computer doesn't fill them), and it sets
-sail once they're all back. **Delete** (press
-it twice to be sure) takes one off that player's list, at any time: if the
-others who played it still have it, it stays for them (the computer would
-sail the crew of whoever deleted it), and when the last of them deletes it,
-the file goes. Only someone who played a game can delete it. The server keeps
-each player's three most recent saved games and deletes older ones, and any
-older than `save-days`. To clear them all, stop the server and empty the
-folder. A `campaign.cfg` from before 0.10 is kept as one more saved game.
+Versions up to 0.17.0 did save games there, one file each with a short name
+of letters and digits (such as `3fa92c1b.cfg`, and `campaign.cfg` from before
+0.10). They aren't used any more and can be deleted; keep `hall_of_fame.cfg`.
 
 The server checks at start that it can write there. If it can't, the log
-says "Couldn't write to ... for saved games, so none are kept." **With
+says "Couldn't write to ..., so players' crews aren't kept". **With
 Docker**, the server runs as the user `pirate` (uid 10001). In packages
 after 0.10.0 the image's saves folder belongs to `pirate`, so a new `saves`
 volume does too. But a volume made by 0.10.0 or older belongs to root, and Docker doesn't
@@ -603,11 +587,6 @@ volume is named after the folder Compose runs in, `server_saves` from
 docker run --rm -v server_saves:/s debian:bookworm-slim chown 10001:10001 /s
 docker compose restart
 ```
-
-Hosting from the game works the same way: an online match saves itself
-after every game (and the host can Save and Quit partway through one), and
-**Continue Online Match** (main menu, Multiplayer) hosts it again for the same
-friends.
 
 ## Crews kept for other devices
 

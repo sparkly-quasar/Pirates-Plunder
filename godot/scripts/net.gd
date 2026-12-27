@@ -40,7 +40,7 @@ signal guest_returned(team: int)       ## host: a player who'd left is sailing t
 signal guest_rejoining(team: int)      ## host: a player who'd left is back, and loading their way into their crew
 signal connection_lost                 ## guest in a match: the connection dropped; trying to get back in
 signal guest_waiting(team: int)        ## host: a player lost their connection mid-game; the game waits for them
-signal decision_asked(names: String, can_save: bool) ## anyone: they didn't come back in time; what now? (Main asks)
+signal decision_asked(names: String) ## anyone: they didn't come back in time; what now? (Main asks)
 signal decision_made(text: String)     ## anyone: decided (or they're back): what happened
 signal seat_changed                    ## guest: the host moved us to the crew we asked for
 
@@ -48,7 +48,7 @@ const PORT := 24680
 const DualPeer := preload("res://scripts/dual_peer.gd")
 ## Bump whenever messages change shape, so mismatched builds refuse each other
 ## politely instead of desyncing.
-const PROTOCOL := 14
+const PROTOCOL := 15
 const MAX_GUESTS := 3
 ## Messages a guest may send per second before the rest are ignored, and the
 ## count past which they're sent away. A person clicking sends a handful.
@@ -73,15 +73,12 @@ var role := Role.NONE
 var dedicated := false
 ## Guest: why the host sent us away, when it said.
 var refusal := ""
-## Host: this lobby continues a saved match, so friends rejoin straight into
-## their saved crews (no choosing). Guest: the welcome said so.
-var resuming := false
 ## Host: intents nobody may send (a server can switch off pausing).
 var blocked_intents := {}
 ## Guest, connecting to a server: what to ask for in our hello. A Dictionary
 ## of settings starts a new game there (crews, seats, length, difficulty,
-## size), "continue" picks up the server's saved match, and null joins the
-## game someone else started. Set after join_game().
+## size), "rejoin" asks for our crew back in the match we dropped out of, and
+## null joins the game someone else started. Set after join_game().
 var server_request: Variant = null
 ## Guest, connecting to a server only about our crew (Play on a Server > Your
 ## Crew): {"op": "get" or "put", "code": our crew code, and for "put" the
@@ -127,15 +124,14 @@ var _returning := {}
 var _quitting := {}
 ## Host: when a player loses their connection mid-game, the game waits this
 ## long, paused, for them to come back; then the others choose: give their
-## crew to the computer, keep waiting, or save the game for later. 0: the
-## computer takes over at once.
+## crew to the computer, keep waiting, or end the game. 0: the computer takes
+## over at once.
 var wait_seconds := 120.0
-## Host: saves the game for later and ends it, given the name of who chose
-## that. A player's hosted game saves to its online slot (Continue Online
-## Match); a dedicated server sets its own, or none if it keeps no saves.
-var save_for_later := Callable()
-## Ends the game with nothing saved (an "End the Game" answer): set by
-## whoever hosts it, a player or a dedicated server.
+## Host: crew -> when its player's connection dropped (not those who left on
+## purpose). A server whose players have all gone waits for these a while.
+var _dropped_at := {}
+## Ends the game for everyone (an "End the Game" answer): set by whoever
+## hosts it, a player or a dedicated server.
 var end_game := Callable()
 var _waiting := {}          # host: crew -> name of the player the game waits for
 var _wait_left := -1.0
@@ -162,8 +158,6 @@ var _retry_at := 0.0
 var _notice: CanvasLayer = null
 var _lingering: Array = []  # [connection, when to close it]: left on purpose, still sending the goodbye
 var _notice_label: Label = null
-var _notice_sail: Button = null
-var _back_in_lobby := false # guest: reconnected into our saved game's lobby
 ## Checks versions with each friend, and hands the game over when they differ.
 var updater: Updater
 
@@ -185,15 +179,6 @@ func _ready() -> void:
 	updater.errand_asked.connect(_on_errand)
 	seats_changed.connect(send_direct_lobby)
 	multiplayer.connected_to_server.connect(func() -> void: updater.greet(1))
-	lobby_changed.connect(func() -> void:
-		# Back in a saved game: it waits for the players who sailed it (no
-		# setting sail without them), and says who.
-		if _notice_sail != null:
-			_notice_sail.visible = false
-		if _back_in_lobby and _notice_label != null:
-			var missing: Array = lobby.get("waiting", [])
-			_notice_label.text = ("Back on the server, in your saved game. Waiting for %s to come back..." % " and ".join(missing)) if not missing.is_empty() \
-				else "Back on the server, in your saved game. Setting sail...")
 	multiplayer.peer_connected.connect(_on_peer_connected)
 	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
 	multiplayer.connection_failed.connect(func() -> void:
@@ -241,7 +226,6 @@ func host_game(port := PORT, max_clients := MAX_GUESTS, bind := "", web_port := 
 		peer = enet
 	multiplayer.multiplayer_peer = peer
 	role = Role.HOST
-	save_for_later = _host_save_for_later
 	end_game = _host_end_game
 	updater.rejoin_address = ""
 	return OK
@@ -314,12 +298,12 @@ func _reset() -> void:
 	_leaving.clear()
 	match_started = false
 	dedicated = false
-	resuming = false
 	server_request = null
 	crew_errand = {}
 	lobby = {}
 	chat_log.clear()
 	away.clear()
+	_dropped_at.clear()
 	_returning.clear()
 	_quitting.clear()
 	_waiting.clear()
@@ -334,13 +318,13 @@ func reopen() -> void:
 	_in_game.clear()
 	_chosen.clear()
 	away.clear()
+	_dropped_at.clear()
 	_returning.clear()
 	_quitting.clear()
 	_waiting.clear()
 	_wait_left = -1.0
 	_asked = false
 	match_started = false
-	resuming = false
 
 ## Host: send someone away, telling them why first. The reason travels over
 ## the updater's raw packets, which every copy since 0.6.1 understands (older
@@ -382,6 +366,17 @@ func _game_on() -> bool:
 func _people_left() -> int:
 	return guests.size() + (0 if dedicated else 1)
 
+## Dedicated server, with nobody connected: whether someone who lost their
+## connection may still be on their way back into the match. The game is held
+## for them mid-game (_waiting), or it's between games.
+func anyone_coming_back() -> bool:
+	var between := game_server == null or not is_instance_valid(game_server) or game_server.won
+	var now := Time.get_ticks_msec() / 1000.0
+	for t in _dropped_at:
+		if away.has(t) and (between or _waiting.has(t)) and now - float(_dropped_at[t]) < wait_seconds:
+			return true
+	return false
+
 func _waiting_names() -> String:
 	var names: Array = _waiting.values()
 	return " and ".join(names) if names.size() <= 2 else ", ".join(names.slice(0, names.size() - 1)) + " and " + str(names[-1])
@@ -389,8 +384,8 @@ func _waiting_names() -> String:
 ## The game stays paused, counting down, until they're back; then everyone
 ## still playing is asked what to do (the first answer counts).
 func _tick_wait(delta: float) -> void:
-	if role != Role.HOST or _waiting.is_empty():
-		return
+	if role != Role.HOST or _waiting.is_empty() or _people_left() == 0:
+		return # (with nobody left to ask, the server decides how long to wait)
 	if not _game_on():
 		_waiting.clear() # the game ended meanwhile
 		_wait_left = -1.0
@@ -429,7 +424,7 @@ func _tick_wait(delta: float) -> void:
 
 ## The computer sails these crews from now on. Someone who only lost their
 ## connection can still come back into theirs; someone who left on purpose
-## isn't kept a place any more (nor waited for if the game is saved).
+## isn't kept a place any more.
 func _hand_over(teams: Array) -> void:
 	for t in teams:
 		if _left_on_purpose.has(int(t)):
@@ -439,23 +434,22 @@ func _hand_over(teams: Array) -> void:
 		guest_left.emit(int(t)) # Main hands it over
 
 ## Everyone still playing is asked what to do about who's gone: carry on
-## with the computer sailing their crew, wait for them, or end the game
-## (saved for later). `first`: asked the moment they went, with the whole
+## with the computer sailing their crew, wait for them, or end the game.
+## `first`: asked the moment they went, with the whole
 ## wait to answer in; later, a short while before the computer takes over.
 func _ask(names: String, gone: String, first: bool) -> void:
 	_asked = true
 	_first_ask = first
 	_decide_left = wait_seconds if first else DECIDE_SECONDS
 	_shown_secs = -1
-	var can_save := save_for_later.is_valid()
 	decision_info = {"first": first, "gone": gone, "secs": int(_decide_left)}
 	for id in guests:
-		_rpc_decide.rpc_id(int(id), names, can_save, decision_info)
-	decision_asked.emit(names, can_save)
+		_rpc_decide.rpc_id(int(id), names, decision_info)
+	decision_asked.emit(names)
 
 ## Someone on this machine chose: "replace" (the computer sails their crew;
-## they can still come back into it), "wait" (another while), "end" (the
-## game ends, nothing saved) or "save" (for later, ending the game).
+## they can still come back into it), "wait" (another while) or "end" (the
+## game ends for everyone).
 func choose(choice: String) -> void:
 	if role == Role.HOST:
 		_decide(choice, GameConfig.player_name())
@@ -496,19 +490,6 @@ func _decide(choice: String, who: String) -> void:
 			_wait_left = -1.0
 			_tell_decided("%s ended the game." % who)
 			finish.call(who)
-		"save":
-			if not save_for_later.is_valid():
-				return
-			var save := save_for_later
-			for t in _waiting:
-				if _left_on_purpose.has(int(t)):
-					away.erase(int(t)) # they left: the saved game isn't kept waiting for them
-					_left_on_purpose.erase(int(t))
-			_waiting.clear()
-			_asked = false
-			_wait_left = -1.0
-			_tell_decided("%s saved the game for later." % who)
-			save.call(who)
 
 func _end_wait(text: String) -> void:
 	_waiting.clear()
@@ -525,38 +506,20 @@ func _tell_decided(text: String) -> void:
 	decision_made.emit(text)
 
 @rpc("authority", "call_remote", "reliable")
-func _rpc_decide(names: Variant, can_save: Variant, info: Variant = {}) -> void:
+func _rpc_decide(names: Variant, info: Variant = {}) -> void:
 	decision_info = {}
 	if info is Dictionary:
 		decision_info = {"first": bool(info.get("first", false)), "gone": "left the game" if str(info.get("gone", "")) == "left the game" else "lost the connection",
 			"secs": clampi(int(info.get("secs", 30)), 0, 3600)}
-	decision_asked.emit(clean_chat(str(names)).left(80), bool(can_save))
+	decision_asked.emit(clean_chat(str(names)).left(80))
 
 @rpc("authority", "call_remote", "reliable")
 func _rpc_decided(text: Variant) -> void:
 	decision_made.emit(clean_chat(str(text)))
 
-## A player's hosted game, saved for later: to the host's online slot, which
-## Continue Online Match picks up (each friend back in their own crew). The
-## friends are told why, then the host goes back to the menu.
-func _host_save_for_later(who: String) -> void:
-	var gs := game_server
-	if gs != null and is_instance_valid(gs):
-		GameConfig.save_game(gs.save_state(), "%s, turn %d of game %d" % [GameConfig.match_summary(), gs.turn, GameConfig.match_games + 1])
-	for id in guests.keys():
-		kick(int(id), "%s saved the game for later. When the host continues it, you come back into your own crew." % who)
-	get_tree().create_timer(1.5).timeout.connect(func() -> void:
-		if role != Role.HOST or dedicated:
-			return
-		leave()
-		GameConfig.menu_notice = "Saved for later: Continue Online Match picks it up again."
-		get_tree().change_scene_to_file("res://scenes/Menu.tscn"))
-
-## A player's hosted game, ended: nothing is saved (and the online match
-## saved after earlier games is dropped too). The friends are told, then the
-## host goes back to the menu.
+## A player's hosted game, ended: the friends are told, then the host goes
+## back to the menu.
 func _host_end_game(who: String) -> void:
-	GameConfig.delete_save(GameConfig.online_save_path)
 	for id in guests.keys():
 		kick(int(id), "%s ended the game." % who)
 	get_tree().create_timer(1.5).timeout.connect(func() -> void:
@@ -588,7 +551,6 @@ func _stop_reconnecting() -> void:
 		_notice.queue_free()
 		_notice = null
 		_notice_label = null
-		_notice_sail = null
 
 func _process(delta: float) -> void:
 	_linger()
@@ -610,7 +572,7 @@ func _process(delta: float) -> void:
 		if _connect_to(match_address) != OK:
 			_reset()
 		else:
-			server_request = "rejoin" # a server may have saved our game: back into it
+			server_request = "rejoin" # back into our game, not just any game there
 		dedicated = was
 		match_address = keep
 
@@ -651,17 +613,6 @@ func _show_notice(text: String) -> void:
 		label.add_theme_font_size_override("font_size", 26)
 		label.add_theme_color_override("font_color", Color(1.0, 0.87, 0.55))
 		dim.add_child(label)
-		# Leading a saved game we got back into: sail without the others.
-		_notice_sail = Button.new()
-		_notice_sail.text = "Set Sail Without Them"
-		_notice_sail.add_theme_font_size_override("font_size", 22)
-		_notice_sail.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-		_notice_sail.grow_horizontal = Control.GROW_DIRECTION_BOTH
-		_notice_sail.offset_top = -120
-		_notice_sail.offset_bottom = -60
-		_notice_sail.visible = false
-		_notice_sail.pressed.connect(request_sail)
-		dim.add_child(_notice_sail)
 		add_child(_notice)
 	_notice_label.text = text
 
@@ -760,26 +711,10 @@ func all_seats_ready() -> bool:
 ## game can start without waiting for more friends.
 func fill_open_seats() -> void:
 	var model := GameConfig.computer_counts()
-	var held := owners_missing()
 	for t in open_seats():
-		if held.has(t):
-			continue # a saved game's crew: kept for the player who sailed it
 		GameConfig.controllers[t] = GameConfig.Ctrl.COMPUTER
 		GameConfig.team_counts[t] = model.duplicate()
 	seats_changed.emit()
-
-## A saved game reopened, before it sets sail: the crews whose players
-## haven't come back yet. They're kept for them (nobody else may take them,
-## and the computer doesn't fill them), so the game waits for the right
-## players. Empty otherwise.
-func owners_missing() -> Array[int]:
-	var out: Array[int] = []
-	if not resuming or match_started:
-		return out
-	for t in open_seats():
-		if str(GameConfig.seat_owners.get(t, "")) != "":
-			out.append(int(t))
-	return out
 
 # --- lobby -----------------------------------------------------------------
 
@@ -829,8 +764,6 @@ func _legacy_admit(id: int) -> void:
 func _full_reason() -> String:
 	if match_started:
 		return "A game is already under way there. Try again when it's over."
-	if resuming and not owners_missing().is_empty():
-		return "That's a saved game, waiting for the players who sailed it to come back."
 	return "Every crew there is taken."
 
 func _admit(id: int) -> void:
@@ -849,11 +782,8 @@ func _admit(id: int) -> void:
 	var who := updater.player_of(id)
 	if who != "":
 		GameConfig.seat_owners[team] = who
-	if resuming:
-		_chosen[team] = true # a saved crew: nothing to choose
 	_rpc_welcome.rpc_id(id, {
 		"dedicated": dedicated,
-		"resume": resuming,
 		"protocol": PROTOCOL,
 		"version": GameConfig.version(),
 		"seed": GameConfig.island_seed,
@@ -869,12 +799,10 @@ func _admit(id: int) -> void:
 	})
 	guest_connected.emit()
 	seats_changed.emit()
-	if resuming:
-		guest_ready.emit({})
 
-## The seat for someone arriving: in a saved match, the crew they sailed
-## before if it's free; otherwise the first free crew nobody else owns, and
-## failing that any free crew (a friend on a new computer). -1: none free.
+## The seat for someone arriving in the lobby: the crew they had there before
+## if it's free; otherwise the first free crew nobody else had, and failing
+## that any free crew. -1: none free.
 func _seat_for(id: int) -> int:
 	var seats := open_seats()
 	if seats.is_empty():
@@ -887,8 +815,6 @@ func _seat_for(id: int) -> int:
 	for t in seats:
 		if not GameConfig.seat_owners.has(t):
 			return t
-	if resuming:
-		return -1 # every free crew is kept for the player who sailed it
 	return seats[0]
 
 ## Crews players can sail in this match (the rest are the computer's for good).
@@ -929,6 +855,7 @@ func _seat_coming_back(id: int) -> int:
 ## the computer once it's loaded; between games they go to the coaching.
 func _readmit(id: int, team: int) -> void:
 	away.erase(team)
+	_dropped_at.erase(team)
 	guests[id] = team
 	var cfg := _island_cfg()
 	var ctrl: Array = cfg.ctrl
@@ -967,10 +894,9 @@ func _rpc_rejoin(cfg: Dictionary) -> void:
 		join_failed.emit("The server now has version %s of the game and you have %s." % [str(cfg.get("version", "another")), GameConfig.version()])
 		return
 	dedicated = bool(cfg.get("dedicated", false))
-	resuming = false
-	var saved_match: Variant = cfg.get("match")
-	if saved_match is Dictionary:
-		GameConfig.apply_match_state(saved_match)
+	var state: Variant = cfg.get("match")
+	if state is Dictionary:
+		GameConfig.apply_match_state(state)
 	_apply_island(cfg)
 	GameConfig.team_target = clampi(int(cfg.get("target", GameConfig.team_target)), 1, GameConfig.MAX_TEAM_SIZE)
 	var counts: Variant = cfg.get("counts", [])
@@ -1010,10 +936,15 @@ func _on_peer_disconnected(id: int) -> void:
 		var owner := str(GameConfig.seat_owners.get(team, ""))
 		if owner != "" and not kicked:
 			# Lost their connection, or left mid-game: theirs again if they come
-			# back. Mid-game, with others still playing, everyone waits a while
-			# for them (a couple of minutes) before the computer takes over.
+			# back. Mid-game, everyone still playing waits a while for them (a
+			# couple of minutes) before the computer takes over. So does a
+			# server they were the last on, if their connection dropped.
 			away[team] = owner
-			if wait_seconds > 0.0 and _game_on() and _people_left() > 0:
+			if quit:
+				_dropped_at.erase(team)
+			else:
+				_dropped_at[team] = Time.get_ticks_msec() / 1000.0
+			if wait_seconds > 0.0 and _game_on() and (_people_left() > 0 or not quit):
 				if quit:
 					_left_on_purpose[team] = true # (they said goodbye)
 				else:
@@ -1044,28 +975,19 @@ func _on_peer_disconnected(id: int) -> void:
 @rpc("authority", "call_remote", "reliable")
 func _rpc_welcome(cfg: Dictionary) -> void:
 	if reconnecting:
-		if bool(cfg.get("resume", false)):
-			# Everyone had gone, so the server saved our game, and has opened
-			# it again for us: we sail as soon as the server says so (alone,
-			# at once; with friends, once they're back or the leader sets sail).
-			reconnecting = false
-			_back_in_lobby = true
-			_show_notice("Back on the server, in your saved game. Waiting for the others to come back...")
-		else:
-			# Back in, but to a new lobby: the match we were in is over.
-			var was := dedicated
-			leave()
-			dedicated = was
-			refusal = "The match ended while you were away."
-			opponent_left.emit()
-			return
+		# Back in, but to a new lobby: the match we were in is over.
+		var was := dedicated
+		leave()
+		dedicated = was
+		refusal = "The match ended while you were away."
+		opponent_left.emit()
+		return
 	if int(cfg.get("protocol", -1)) != PROTOCOL:
 		leave()
 		join_failed.emit("Your friend has version %s of the game and you have %s.\nYou both need the same version: download it from the same release." % [
 			str(cfg.get("version", "an older one")), GameConfig.version()])
 		return
 	dedicated = bool(cfg.get("dedicated", false))
-	resuming = bool(cfg.get("resume", false))
 	_apply_island(cfg)
 	GameConfig.team_target = clampi(int(cfg.get("target", GameConfig.DEFAULT_TEAM_SIZE)), 1, GameConfig.MAX_TEAM_SIZE)
 	GameConfig.nav_counts = GameConfig.sanitize_counts(cfg.get("navs", {}))
@@ -1171,13 +1093,12 @@ func _rpc_sail() -> void:
 #
 # Before setting sail, a player may move to another crew: one waiting for a
 # player, or one the computer would sail (the computer takes theirs instead).
-# Not in a saved match: everyone comes back into their own crew there. On a
-# player's own hosted game the host keeps the NAVS.
+# On a player's own hosted game the host keeps the NAVS.
 
 ## Whether a player could move to `team` now: a crew for friends that nobody
 ## sails yet, or one the computer would sail.
 func can_take(team: int) -> bool:
-	return role == Role.HOST and not match_started and not resuming and team >= first_seat() \
+	return role == Role.HOST and not match_started and team >= first_seat() \
 		and team < GameConfig.team_count and peer_for(team) == 0 \
 		and (GameConfig.is_friend(team) or GameConfig.is_computer(team))
 
@@ -1240,7 +1161,7 @@ func send_direct_lobby() -> void:
 		var who := "host" if t == 0 else ("computer" if GameConfig.is_computer(t) else ("player" if id != 0 else "open"))
 		out.append({"team": t, "who": who, "name": GameConfig.player_name() if t == 0 else (updater.name_of(id) if id != 0 else ""),
 			"ready": t == 0 or has_chosen(t), "captain": false})
-	send_lobby({"leader": -1, "seats": out, "auto": true, "switch": not resuming})
+	send_lobby({"leader": -1, "seats": out, "auto": true, "switch": true})
 
 ## Host: everyone's chosen — land on the island.
 func start_match() -> void:
@@ -1249,13 +1170,13 @@ func start_match() -> void:
 	for t in range(first_seat(), GameConfig.team_count):
 		if GameConfig.is_computer(t):
 			GameConfig.team_counts[t] = model.duplicate()
-	if GameConfig.battle_royale and not resuming:
+	if GameConfig.battle_royale:
 		# Every crew lands as its player trained it (the host's own too); the
 		# guests need them all to build the same island.
 		GameConfig._fit_match()
 		if GameConfig.mode == GameConfig.Mode.HOST and GameConfig.match_crews[Character.Team.NAVS].is_empty():
 			GameConfig.match_crews[Character.Team.NAVS] = GameConfig.sanitize_crew(GameConfig.my_br_crew())
-	if not GameConfig.battle_royale and not resuming:
+	if not GameConfig.battle_royale:
 		# Regular game: each player's Your Crew names (the host's own too);
 		# computer crews and empty seats get the usual names.
 		for t in GameConfig.MAX_TEAMS:
@@ -1265,15 +1186,8 @@ func start_match() -> void:
 			GameConfig.team_names[Character.Team.NAVS] = GameConfig.my_crew_names()
 	var cfg := _island_cfg()
 	cfg["counts"] = GameConfig.team_counts
-	if GameConfig.battle_royale and not resuming:
+	if GameConfig.battle_royale:
 		cfg["match"] = GameConfig.match_state()
-	if resuming:
-		# A saved match: the guests need the coached crews, and for a game
-		# saved partway through, everyone exactly as they were.
-		cfg["match"] = GameConfig.match_state()
-		if not GameConfig.resume.is_empty():
-			cfg["people"] = GameConfig.resume.get("people", [])
-		resuming = false
 	for id in guests:
 		cfg["team"] = int(guests[id])
 		_rpc_start.rpc_id(int(id), cfg)
@@ -1287,15 +1201,10 @@ func _island_cfg() -> Dictionary:
 
 @rpc("authority", "call_remote", "reliable")
 func _rpc_start(cfg: Dictionary) -> void:
-	_back_in_lobby = false
-	_stop_reconnecting() # the notice, if we got back in this way
-	var saved_match: Variant = cfg.get("match")
-	if saved_match is Dictionary:
-		GameConfig.apply_match_state(saved_match)
+	var state: Variant = cfg.get("match")
+	if state is Dictionary:
+		GameConfig.apply_match_state(state)
 	GameConfig.resume = {}
-	var people: Variant = cfg.get("people")
-	if people is Array and not people.is_empty():
-		GameConfig.resume = {"people": _clean_people(people)}
 	_apply_island(cfg)
 	var counts: Variant = cfg.get("counts", [])
 	if counts is Array:
@@ -1307,7 +1216,7 @@ func _rpc_start(cfg: Dictionary) -> void:
 	match_address = _address # a match from here on: get back into it if the connection drops
 	get_tree().change_scene_to_file("res://scenes/Main.tscn")
 
-## A saved game's people as the host sent them: only well-formed entries.
+## A running game's people as the host sent them: only well-formed entries.
 static func _clean_people(raw: Array) -> Array:
 	var out := []
 	for p in raw.slice(0, 40):
@@ -1338,6 +1247,12 @@ func _rpc_in_game() -> void:
 			_left_on_purpose.erase(team)
 			if _waiting.is_empty():
 				_end_wait("%s is back. Play on!" % back)
+			elif _asked:
+				# Someone else is still missing, and this player wasn't here
+				# to be asked about them.
+				var info := decision_info.duplicate()
+				info["secs"] = maxi(ceili(_decide_left), 1)
+				_rpc_decide.rpc_id(id, _waiting_names(), info)
 	if game_server:
 		game_server.on_guest_in_game()
 
@@ -1349,12 +1264,6 @@ func send_match() -> void:
 		return
 	for id in guests:
 		_rpc_match.rpc_id(int(id), GameConfig.match_state())
-	if GameConfig.mode == GameConfig.Mode.HOST:
-		# A campaign: the match as it stands, ready to continue another day.
-		# Saved after every game and again after each coaching session or
-		# rename, so a match left from the coaching screen keeps them.
-		# (A dedicated server saves its own, when it's been asked to.)
-		GameConfig.save_match()
 
 @rpc("authority", "call_remote", "reliable")
 func _rpc_match(state: Dictionary) -> void:

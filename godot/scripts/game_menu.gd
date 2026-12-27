@@ -3,9 +3,9 @@ extends Control
 
 ## The in-game menu: Esc, or the Menu button in the corner. On this computer it
 ## freezes the game while it's open; online it can pause the game for both
-## players instead. Volume, save (games on one computer: Save Game opens the
-## three slots, then keep playing or quit; hosting: save and quit), leave,
-## and a reminder of the controls.
+## players instead. Volume, save (games on one computer only: Save Game opens
+## the three slots, then keep playing or quit), leave, and a reminder of the
+## controls.
 
 var main: Node2D
 var server: GameServer
@@ -92,10 +92,7 @@ func setup(_main: Node2D, _server: GameServer) -> void:
 	vol_row.add_child(volume_label)
 	box.add_child(vol_row)
 
-	if GameConfig.mode == GameConfig.Mode.HOST:
-		save_button = _button("Save and Quit to Menu", _save_and_quit)
-		box.add_child(save_button)
-	elif GameConfig.can_save():
+	if GameConfig.can_save():
 		save_button = _button("Save Game...", _show_slots)
 		box.add_child(save_button)
 	leave_button = _button("", _leave)
@@ -264,7 +261,6 @@ func _kind() -> String:
 		GameConfig.Mode.COMPUTER: "Single player (%s)" % GameConfig.DIFFICULTY_NAMES[GameConfig.difficulty],
 		GameConfig.Mode.HOTSEAT: "%d crews, one computer" % GameConfig.team_count,
 		GameConfig.Mode.SOLO: "Practice",
-		GameConfig.Mode.HOST: "Online, %d crews" % GameConfig.team_count,
 	}.get(GameConfig.mode, "Game")
 
 ## Saves into slot `i`. A slot holding a different game asks for a second
@@ -286,22 +282,6 @@ func _save_in(i: int) -> void:
 	slots_note.text = "Saved in slot %d." % (i + 1)
 	after_save.visible = true
 	_refresh_slots()
-
-func _save_and_quit() -> void:
-	var why := server.save_blocker()
-	if why != "":
-		note.text = "Can't save yet: " + why
-		return
-	GameConfig.save_game(server.save_state(), "%s · turn %d · island #%d" % [_kind(), server.turn, GameConfig.island_seed])
-	if GameConfig.mode == GameConfig.Mode.HOST:
-		GameConfig.menu_notice = "Game saved. Choose Continue Online Match, and your friends join again to pick it up."
-		save_button.disabled = true
-		for id in Net.guests:
-			Net.updater.say_goodbye(int(id), "Your friend saved the game to finish later. Join them again when they continue it.")
-		await get_tree().create_timer(0.6).timeout # so the goodbye arrives
-	else:
-		GameConfig.menu_notice = "Game saved. Choose Continue to pick it up again."
-	_quit_to_menu()
 
 func _leave() -> void:
 	if not _leave_armed:

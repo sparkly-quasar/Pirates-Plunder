@@ -248,10 +248,6 @@ func _multi_page() -> void:
 			"Start a game on the server this page came from, or join the one your friends have started.", true,
 			_browse))
 	else:
-		if GameConfig.has_save(GameConfig.online_save_path):
-			_pages.add_child(_menu_button("Continue Online Match",
-				GameConfig.save_summary(GameConfig.online_save_path) + ". Host it again; your friends rejoin into their own crews.", true,
-				_continue_online))
 		_pages.add_child(_menu_button("Play on a Server",
 			"Find servers on your Tailscale network: start a game on one, or join the game someone has started.", true,
 			_browse))
@@ -559,19 +555,6 @@ func _browse(royale := false) -> void:
 	GameConfig.reset()
 	GameConfig.mode = GameConfig.Mode.GUEST
 	get_tree().change_scene_to_file("res://scenes/ServerBrowser.tscn")
-
-## Host the saved online match again. Friends join as usual, and each is put
-## back in the crew they sailed.
-func _continue_online() -> void:
-	Net.leave()
-	if not GameConfig.load_game(GameConfig.online_save_path):
-		return
-	if Net.host_game() != OK:
-		GameConfig.menu_notice = "Couldn't host (is port %d busy?)." % Net.PORT
-		get_tree().reload_current_scene()
-		return
-	Net.resuming = true
-	get_tree().change_scene_to_file("res://scenes/Lobby.tscn")
 
 func _start(mode: GameConfig.Mode) -> void:
 	Net.leave()
