@@ -405,7 +405,7 @@ static func peers_from_status(text: String) -> Dictionary:
 # --- the question and the answer ----------------------------------------------
 
 ## The question: QUERY_MAGIC, then this player's fingerprint (back_key()), so
-## the answer can list their saved games there; then padding.
+## the Hall of Fame can mark their own row; then padding.
 static func query_packet() -> PackedByteArray:
 	var out := (QUERY_MAGIC + back_key(GameConfig.player_id())).to_ascii_buffer()
 	out.resize(QUERY_SIZE)
@@ -491,17 +491,13 @@ static func make_reply(info: Dictionary) -> PackedByteArray:
 		copy["name"] = str(copy.get("name", "")).left(20)
 		copy["leader"] = str(copy.get("leader", "")).left(20)
 		out = (REPLY_MAGIC + JSON.stringify(copy)).to_utf8_buffer()
-	while out.size() > REPLY_LIMIT and copy.get("mine", []).size() > 0:
-		copy.mine.pop_back()
-		out = (REPLY_MAGIC + JSON.stringify(copy)).to_utf8_buffer()
 	return out
 
 ## A server's answer, checked and tidied, or {} if it isn't one. Keys:
 ## v (version), p (protocol), id, name, port, state ("free", "setup" or
 ## "playing"), lobby ("players" or "always"), leader, crews, people (seats
 ## for players), taken, open, length, partner (2v2: the NAVS' partner, else
-## -1), mine (the asker's saved games there: [{id, s}]), keep (it keeps
-## players' crews for their other devices: Your Crew),
+## -1), keep (it keeps players' crews for their other devices: Your Crew),
 ## players (names), back (fingerprints of players who may come back into
 ## their crew, see back_key()), most (the most crews a game there may have) and defaults
 ## ({crews, size, length, difficulty}, for a new game there).
@@ -537,7 +533,6 @@ static func parse_reply(packet: PackedByteArray) -> Dictionary:
 		"partner": _partner(data.get("partner")),
 		"royale": _royale(data.get("royale")),
 		"turn": _turn(data.get("turn")),
-		"mine": _mine(data.get("mine")),
 		"keep": data.get("keep") is bool and data.keep,
 		"players": players,
 		"back": _keys(data.get("back")),
@@ -560,15 +555,6 @@ static func back_key(player_id: String) -> String:
 ## Whether that list says this copy's player may come back into their crew.
 static func can_rejoin(s: Dictionary) -> bool:
 	return str(s.get("state", "")) == "playing" and s.get("back", []).has(back_key(GameConfig.player_id()))
-
-## The asker's saved games there, as the server listed them: [{id, s}].
-static func _mine(v: Variant) -> Array:
-	var out := []
-	if v is Array:
-		for g in v.slice(0, 3):
-			if g is Dictionary and str(g.get("id", "")).length() <= 16 and str(g.get("id", "")) != "":
-				out.append({"id": str(g.id), "s": _clean_line(str(g.get("s", ""))).left(60)})
-	return out
 
 static func _keys(v: Variant) -> Array:
 	var out := []
@@ -597,11 +583,3 @@ static func _partner(v: Variant) -> int:
 
 static func _num(v: Variant, fallback: int) -> int:
 	return int(v) if v is int or v is float else fallback
-
-## A line of text from a server, safe to show: printable, no BBCode, not too long.
-static func _clean_line(raw: String) -> String:
-	var out := ""
-	for ch in raw.left(120):
-		if ch.unicode_at(0) >= 32 and ch.unicode_at(0) != 127 and not ch in ["[", "]"]:
-			out += ch
-	return out.strip_edges()

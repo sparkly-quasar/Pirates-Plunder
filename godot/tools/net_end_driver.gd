@@ -3,10 +3,10 @@ extends Node
 # which starts the real server). Not shipped.
 #
 #   end-ann  Ann starts a game; once it's going, her connection just goes.
-#            Afterwards her server list offers no saved game.
+#            Afterwards the server is free: there's no game to go back to.
 #   end-ben  Ben joins. When Ann goes he's asked at once what to do, and
 #            chooses End the Game: he's sent away, told he ended it, and the
-#            server keeps nothing (his list offers no saved game either).
+#            server is free at once.
 
 const PORT := 24663
 const ADDRESS := "127.0.0.1:24663"
@@ -19,7 +19,7 @@ var _asked := 0
 func _ready() -> void:
 	finder = ServerFinder.new()
 	add_child(finder)
-	Net.decision_asked.connect(func(_n: String, _s: bool) -> void: _asked += 1)
+	Net.decision_asked.connect(func(_n: String) -> void: _asked += 1)
 	get_tree().create_timer(150.0).timeout.connect(func() -> void:
 		print("  [FAIL] %s timed out" % role)
 		_finish(false))
@@ -45,7 +45,7 @@ func _ann() -> void:
 	var s := await _status_until(func(x: Dictionary) -> bool: return x.state == "free", 40.0)
 	await get_tree().create_timer(1.0).timeout
 	s = await _status_until(func(x: Dictionary) -> bool: return x.state == "free", 10.0)
-	_check(s.mine.is_empty(), "ann: the game was ended, and her list offers nothing to continue (%d)" % s.mine.size())
+	_check(s.state == "free" and s.back.is_empty(), "ann: the game was ended, and the server is free")
 	_finish(failures == 0)
 
 func _ben() -> void:
@@ -60,7 +60,7 @@ func _ben() -> void:
 	await _until(func() -> bool: return Net.refusal != "", 20.0)
 	_check(Net.refusal.contains("Ben ended the game"), "ben: he ended the game and was sent away: %s" % Net.refusal)
 	var s := await _status_until(func(x: Dictionary) -> bool: return x.state == "free", 30.0)
-	_check(s.mine.is_empty(), "ben: nothing saved: his list offers nothing to continue (%d)" % s.mine.size())
+	_check(s.state == "free" and s.back.is_empty(), "ben: and the server is free again")
 	_finish(failures == 0)
 
 # --- helpers -----------------------------------------------------------------

@@ -6,7 +6,7 @@ extends RefCounted
 ## Royale titles, chests got aboard and captures. Bragging rights only.
 ##
 ## One file, hall_of_fame.cfg, in the saves folder (so a Docker server keeps
-## it in its volume), or in user:// when the server keeps no saves. Players
+## it in its volume), or in user:// when the server has no such folder. Players
 ## show under their latest name. The server list asks for it with a Hall of
 ## Fame query (ServerFinder.board_query_packet()) and shows the top of it,
 ## the asker's own row marked, by a fingerprint of their id (back_key()).

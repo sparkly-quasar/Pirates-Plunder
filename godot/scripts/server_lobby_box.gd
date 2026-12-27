@@ -5,8 +5,7 @@ extends VBoxContainer
 ## the host) describes it (Net.lobby), a button to move to any crew nobody
 ## sails yet or the computer would sail, and for the player who leads a
 ## server game a Set Sail button, which gives the seats nobody has taken to
-## the computer. Used by the setup screen and, rejoining a saved match, by
-## the server list.
+## the computer. Used by the setup screen.
 
 ## Whether this player has chosen their crew (only then may the leader sail).
 var chosen := false:

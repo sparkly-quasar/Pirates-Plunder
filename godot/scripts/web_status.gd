@@ -16,10 +16,10 @@ const MAX_CONNECTIONS := 32
 const QUIET_SECONDS := 30.0
 const PER_SECOND := 3
 
-## Returns the Dictionary to answer with (the server's status), given the
-## asker's fingerprint (ServerFinder.query_key()), which may be "".
+## Returns the Dictionary to answer with (the server's status).
 var info := Callable()
-## Returns the Hall of Fame for an asker's fingerprint (a Hall of Fame query).
+## Returns the Hall of Fame for an asker's fingerprint (ServerFinder.query_key(),
+## which may be "").
 var board := Callable()
 
 var _tcp := TCPServer.new()
@@ -73,4 +73,4 @@ func _process(_delta: float) -> void:
 			if int(c.asked) <= PER_SECOND and ServerFinder.is_board_query(packet) and board.is_valid():
 				ws.send(ServerFinder.make_board_reply(board.call(ServerFinder.query_key(packet))))
 			elif int(c.asked) <= PER_SECOND and info.is_valid():
-				ws.send(ServerFinder.make_reply(info.call(ServerFinder.query_key(packet))))
+				ws.send(ServerFinder.make_reply(info.call()))

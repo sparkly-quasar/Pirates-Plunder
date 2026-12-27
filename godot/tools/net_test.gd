@@ -22,12 +22,6 @@ extends Node
 #   godot --headless --path . res://tools/NetTest.tscn -- --role=server-pirates
 #   godot --headless --path . res://tools/NetTest.tscn -- --role=server-old --pretend-version=0.0.1
 #   godot --headless --path . res://tools/NetTest.tscn -- --role=server-late
-# A saved online match (see net_resume_driver.gd): a host and two friends,
-# each with its own --player-id=, over three stages (play and save, continue
-# between games, continue partway through a game); tools/resume_test.sh runs them:
-#   godot --headless --path . res://tools/NetTest.tscn -- --role=resume-host --stage=play --player-id=host-1
-#   godot --headless --path . res://tools/NetTest.tscn -- --role=resume-guest-a --stage=play --player-id=guest-a
-#   godot --headless --path . res://tools/NetTest.tscn -- --role=resume-guest-b --stage=play --player-id=guest-b
 # Games players start on a server (see net_lobby_driver.gd): the real server
 # (lobby=players) and three players; tools/lobby_test.sh runs them:
 #   godot --headless --path . -- --server --port=24693 --once --most-crews=4
@@ -91,8 +85,6 @@ func _ready() -> void:
 		script = "res://tools/net_update_driver.gd"
 	elif role.begins_with("server"):
 		script = "res://tools/net_server_driver.gd"
-	elif role.begins_with("resume"):
-		script = "res://tools/net_resume_driver.gd"
 	elif role.begins_with("lobby"):
 		script = "res://tools/net_lobby_driver.gd"
 	elif role.begins_with("web"):

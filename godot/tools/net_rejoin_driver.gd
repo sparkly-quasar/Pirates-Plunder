@@ -8,18 +8,20 @@ extends Node
 #        itself, onto the island as it stands.
 #     C1. It drops again and she stays away: Ben gives her crew to the
 #        computer. She comes back later and takes it back.
-#     C2. It drops again: Ben keeps waiting, then saves the game for later.
-#        Her server list offers the saved game; she continues it, Ben joins,
-#        and both are back mid-game.
-#     E. She leaves on purpose: the computer takes her crew at once.
+#     C2. It drops again, and Ben's goes too: nobody is connected, and the
+#        server holds the match. She comes back first, is asked about Ben,
+#        and waits for him.
+#     E. She leaves on purpose.
 #   rejoin-ben  Ben, over ENet:
 #     A. Sees the game wait for Ann, and carry on when she's back.
 #     B. His connection hangs; a new one takes his crew over from it.
-#     C1-C2. Answers the server's question (replace; wait, then save), and is
-#        sent away when the game is saved; joins Ann's continued game.
-#     F. Alone (Ann has left), his connection drops: the server saves the
-#        game and frees itself, and when his copy reconnects it reopens the
-#        game for him at once. He leaves, and the game is in his list.
+#     C1-C2. Answers the server's question (wait, replace; wait), then drops too and
+#        comes back after her, into the same game.
+#     E. Ann leaves on purpose: the computer takes her crew.
+#     F. Alone, his connection drops: the server holds the match, and his copy
+#        gets straight back into it.
+#     G. It drops again and he stays away: the match is over, and the server
+#        is free, with nothing to go back to.
 
 const PORT := 24685
 const ADDRESS := "127.0.0.1:24685"
@@ -36,7 +38,7 @@ var _decided := ""
 func _ready() -> void:
 	finder = ServerFinder.new()
 	add_child(finder)
-	Net.decision_asked.connect(func(_n: String, _s: bool) -> void: _asked += 1)
+	Net.decision_asked.connect(func(_n: String) -> void: _asked += 1)
 	Net.decision_made.connect(func(t: String) -> void: _decided = t)
 	get_tree().create_timer(300.0).timeout.connect(func() -> void:
 		print("  [FAIL] %s timed out" % role)
@@ -76,17 +78,18 @@ func _ann() -> void:
 	Net.say("ann is back")
 	await _until(func() -> bool: return _heard("Ben", "welcome back"), 30.0)
 	var turn := g.turn
-	# C2. She drops again; Ben keeps waiting, then saves the game for later.
+	# C2. She drops again, and so does Ben. She's back first.
+	var asked := _asked
 	_drop()
-	var s := await _status_until(func(x: Dictionary) -> bool: return x.state == "free" and not x.mine.is_empty(), 60.0)
-	_check(s.mine.size() == 1, "ann: C2. the game was saved, and her server list offers it: %s" % (s.mine[0].s if not s.mine.is_empty() else "nothing"))
-	_join("ws://" + ADDRESS, {"continue": str(s.mine[0].id)})
-	await Net.joined
-	_check(Net.resuming and GameConfig.my_team == 0, "ann: C2. continuing it: back in her own crew")
+	await get_tree().create_timer(3.0).timeout
+	_join("ws://" + ADDRESS, null)
 	g = await _game(g)
-	await _until(func() -> bool: return g.started and g.ctrl[1] == F, 30.0)
-	_check(g.characters.size() == people and g.turn >= turn, "ann: C2. Ben is back too, and everyone is where they were (turn %d)" % g.turn)
-	Net.say("continued")
+	await _until(func() -> bool: return _asked > asked, 20.0)
+	_check(g.paused and GameConfig.my_team == 0, "ann: C2. they'd both dropped; she's back first, and is asked about Ben")
+	Net.choose("wait")
+	await _until(func() -> bool: return not g.paused and g.ctrl[1] == F, 30.0)
+	_check(g.characters.size() == people and g.turn >= turn, "ann: C2. Ben is back too, in the same game (turn %d)" % g.turn)
+	Net.say("both back")
 	await _until(func() -> bool: return _heard("Ben", "aye"), 30.0)
 	# E. She leaves for good.
 	_finish(failures == 0)
@@ -124,29 +127,26 @@ func _ben() -> void:
 	# C1. Ann drops and stays away: he's asked at once, and gives her crew to the computer.
 	await _until(func() -> bool: return _asked >= 2, 40.0)
 	_check(g.paused, "ben: C1. she's gone and he's asked what to do (the game still paused)")
+	Net.choose("wait")
+	await _until(func() -> bool: return _asked >= 3, 40.0)
+	_check(g.paused, "ben: C1. he waited, and he's asked again when she isn't back in time")
 	Net.choose("replace")
 	await _until(func() -> bool: return g.ctrl[0] == C and not g.paused, 20.0)
 	_check(g.ctrl[0] == C and _decided.contains("gave Ann's crew to the computer"), "ben: C1. the computer sails Ann's crew: %s" % _decided)
 	await _until(func() -> bool: return g.ctrl[0] == F and _heard("Ann", "ann is back"), 40.0)
 	_check(true, "ben: C1. Ann came back and took her crew back")
 	Net.say("welcome back")
-	# C2. She drops again: he waits once more, then saves the game for later.
-	await _until(func() -> bool: return _asked >= 3, 40.0)
+	# C2. She drops again: he waits once more, then his connection goes too.
+	await _until(func() -> bool: return _asked >= 4, 40.0)
 	Net.choose("wait")
 	await _until(func() -> bool: return _decided.contains("keep waiting"), 10.0)
 	_check(g.paused, "ben: C2. he chose to keep waiting: %s" % _decided)
-	await _until(func() -> bool: return _asked >= 4, 40.0)
-	Net.choose("save")
-	await _until(func() -> bool: return Net.refusal != "", 20.0)
-	_check(Net.refusal.contains("saved the game for later"), "ben: C2. he saved it for later, and was sent away: %s" % Net.refusal)
-	ender.paused = true
-	await _status_until(func(x: Dictionary) -> bool: return x.state == "setup" and x.leader == "Ann", 60.0)
+	_drop()
+	await get_tree().create_timer(5.0).timeout
 	_join(ADDRESS, null)
-	await Net.joined
-	_check(Net.resuming and GameConfig.my_team == 1, "ben: C2. Ann continued it; he joins, back in his own crew")
 	g = await _game(g)
-	ender.paused = false
-	await _until(func() -> bool: return _heard("Ann", "continued"), 30.0)
+	await _until(func() -> bool: return _heard("Ann", "both back"), 30.0)
+	_check(GameConfig.my_team == 1 and not g.paused and g.ctrl[0] == F and g.ctrl[1] == F, "ben: C2. he's back in the same game, and so is Ann")
 	Net.say("aye")
 	# E. Ann leaves on purpose: he's asked too (she may come back); he
 	# carries on with the computer sailing her crew.
@@ -161,11 +161,13 @@ func _ben() -> void:
 	Net.multiplayer.server_disconnected.emit()
 	g = await _game(g, 40.0)
 	_check(not Net.reconnecting and GameConfig.my_team == 1 and g.ctrl[1] == F and g.ctrl[0] == C,
-		"ben: F. the server saved his game when he dropped, and reopened it when his copy came back")
-	await get_tree().create_timer(1.0).timeout
-	Net.leave()
-	var s := await _status_until(func(x: Dictionary) -> bool: return x.state == "free" and not x.mine.is_empty(), 20.0)
-	_check(not s.mine.is_empty(), "ben: F. he left; the game is in his list for another day: %s" % (s.mine[0].s if not s.mine.is_empty() else "nothing"))
+		"ben: F. the server held the match when he dropped, and his copy got back into it")
+	await _until(func() -> bool: return not g.paused, 20.0)
+	_check(not g.paused, "ben: F. and it carries on")
+	# G. He drops and stays away.
+	_drop()
+	var s := await _status_until(func(x: Dictionary) -> bool: return x.state == "free", 30.0)
+	_check(s.state == "free" and s.back.is_empty(), "ben: G. nobody came back: the match is over and the server is free")
 	_finish(failures == 0)
 
 # --- helpers -----------------------------------------------------------------

@@ -51,7 +51,8 @@ multiplayer. Built in **Godot 4** (GDScript).
   and Save and Quit works partway through one. **Continue Online Match**
   hosts it again, and each friend is put back in their own crew (each copy
   keeps a random id, `GameConfig.player_id()`, sent in the hello). With
-  `--saves=<folder>` a server keeps a campaign the same way.
+  `--saves=<folder>` a server keeps a campaign the same way. (Taken out
+  after 0.17.0: online matches aren't saved any more.)
 - **Fights:** an energy advantage now *lowers* the tie chance
   (`Combat.tie_chance`). It used to raise it, so an exhausted defender tied
   90% of the time and could hold off a fresh Swordsman indefinitely. The
@@ -232,14 +233,11 @@ tools/lobby_test.sh    # a server where players start games, and three players: 
 godot --headless --path . res://tools/NetTest.tscn -- --role=lobby-scan   # what this computer finds through Tailscale (by hand)
 tools/web_test.sh      # a browser (WebSockets) and a desktop copy (ENet) on one server: status, start, join, chat, turns
 xvfb-run -a godot --path . --resolution 1280x720 -s res://tools/touch_scroll_test.gd -- --touch   # phone layout: a drag on a button scrolls the coaching list, a tap presses it
-tools/seat_test.sh     # a reopened saved game waits for its own players: a stranger is turned away, no sailing without them
-tools/end_test.sh      # a player goes; the other is asked at once and ends the game: sent away, nothing saved
-tools/forget_test.sh   # deleting a saved game from a server's list: only its players can, it stays for the others, then it's gone
+tools/end_test.sh      # a player goes; the other is asked at once and ends the game: sent away, and the server is free
 tools/caddy_test.sh    # the same, with the browser going through Caddy set up as server/Caddyfile (needs caddy)
 tools/release_update_test.sh   # Check for Updates from the public releases, against a stand-in for GitHub: download, fingerprint, the API's limit
 tools/server_update_test.sh    # the server's auto-update through run.sh, against a stand-in for GitHub: fetch, switch, restart, a bad version, no run.sh
-tools/rejoin_test.sh   # dropped connections: back into your crew (mid-game, a hanging connection, from the server list), the server waiting, then giving up
-tools/resume_test.sh   # a saved online match, three crews: saved after a game, continued; saved partway through, continued
+tools/rejoin_test.sh   # dropped connections: back into your crew (mid-game, a hanging connection, from the server list), the server waiting, holding the match with nobody connected, then giving up
 ```
 
 ## Layout
@@ -270,7 +268,7 @@ scripts/
   coaching.gd        between games: a recruit, then coaching; also the Your Crew page
   coach_panel.gd     one crew's coaching, a person at a time; skill_bar.gd draws a skill
   minimap.gd         the whole island in the corner; click to look there
-  game_menu.gd       Esc menu: pause, volume, save and quit, leave
+  game_menu.gd       Esc menu: pause, volume, save (not online), leave
   game_config.gd     autoload; mode, island seed, crews and who sails them, rosters, matches
   audio_manager.gd   autoload; the only thing that plays sound
   audio_manifest.gd  event -> file map (swap assets here)

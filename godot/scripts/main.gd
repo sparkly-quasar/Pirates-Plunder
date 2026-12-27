@@ -1184,7 +1184,7 @@ func _build_decision_panel(layer: CanvasLayer, view: Vector2) -> void:
 	decision_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	decision_text.custom_minimum_size = Vector2(580, 0)
 	box.add_child(decision_text)
-	for pair in [["Carry On with the Computer", "replace"], ["Wait for Them", "wait"], ["End the Game", "end"], ["Save the Game for Later", "save"]]:
+	for pair in [["Carry On with the Computer", "replace"], ["Wait for Them", "wait"], ["End the Game", "end"]]:
 		var b := Button.new()
 		b.text = pair[0]
 		b.custom_minimum_size = Vector2(0, 44)
@@ -1206,7 +1206,7 @@ func _build_decision_panel(layer: CanvasLayer, view: Vector2) -> void:
 		decision_buttons.append(b)
 
 ## Nobody came back in time: everyone still playing chooses (first answer counts).
-func _on_decision_asked(names: String, can_save: bool) -> void:
+func _on_decision_asked(names: String) -> void:
 	if Net.is_dedicated_host() or decision_panel == null:
 		return # a server has nobody at the screen; its players choose
 	var info: Dictionary = Net.decision_info
@@ -1219,7 +1219,6 @@ func _on_decision_asked(names: String, can_save: bool) -> void:
 		decision_text.text = "%s %s and hasn't come back.\nWhat now? (Whoever answers first decides.)\nIf nobody chooses, the computer takes over in %s. They can still take their crew back if they return." % [names, gone, when]
 	for b in decision_buttons:
 		b.disabled = false
-	decision_buttons[3].visible = can_save
 	decision_panel.visible = true
 
 func _on_decision_made(text: String) -> void:
@@ -1491,4 +1490,4 @@ func _after_match_game() -> void:
 		for c in characters:
 			crews[c.team].append(c.stats)
 		GameConfig.end_game_in_match(crews, server.winner, server.delivered)
-		Net.send_match() # a host also saves the match here (Net.send_match)
+		Net.send_match()

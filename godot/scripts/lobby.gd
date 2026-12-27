@@ -58,8 +58,7 @@ func _ready() -> void:
 # --- host ------------------------------------------------------------------
 
 func _build_host(centre: VBoxContainer) -> void:
-	centre.add_child(_title(("CONTINUING: " + GameConfig.match_summary().to_upper()) if Net.resuming
-		else "HOSTING ISLAND #%d" % GameConfig.island_seed))
+	centre.add_child(_title("HOSTING ISLAND #%d" % GameConfig.island_seed))
 	var addresses := Net.local_addresses()
 	var lines: Array[String] = []
 	for a in addresses:
@@ -88,8 +87,7 @@ func _build_host(centre: VBoxContainer) -> void:
 	seats_label.add_theme_font_size_override("normal_font_size", 16)
 	seats_label.custom_minimum_size = Vector2(640, 0)
 	centre.add_child(seats_label)
-	status_label = _label("Waiting for friends to rejoin. Each gets their own crew back..." if Net.resuming
-		else "Waiting for friends to join...", 18)
+	status_label = _label("Waiting for friends to join...", 18)
 	centre.add_child(status_label)
 	start_now = UiTheme.primary(Button.new())
 	start_now.custom_minimum_size = Vector2(0, 38)
@@ -177,12 +175,8 @@ func _refresh_seats() -> void:
 	for t in range(1, GameConfig.team_count):
 		if Net.peer_for(t) != 0 and not Net.has_chosen(t):
 			choosing = true
-	var held := Net.owners_missing()
-	start_now.disabled = choosing or not held.is_empty()
-	if not held.is_empty():
-		# A saved game: it waits for the friends who sailed it.
-		start_now.text = "Waiting for the %s' player%s to come back" % [", ".join(held.map(func(t: int) -> String: return GameConfig.team_name(t))), "" if held.size() == 1 else "s"]
-	elif choosing:
+	start_now.disabled = choosing
+	if choosing:
 		start_now.text = "Start Now (once everyone here has chosen a crew)"
 	elif empty > 0:
 		start_now.text = "Start Now: the computer sails the %d empty crew%s" % [empty, "" if empty == 1 else "s"]
@@ -197,11 +191,6 @@ func _on_start_now() -> void:
 
 func _on_joined() -> void:
 	_save_address(address_edit.text)
-	if Net.resuming:
-		# A saved match: our crew is already chosen. Wait here to set sail.
-		join_button.disabled = true
-		status_label.text = "Rejoined the saved match as the %s. Waiting for everyone else..." % GameConfig.team_name(GameConfig.my_team).to_upper()
-		return
 	get_tree().change_scene_to_file("res://scenes/Setup.tscn")
 
 func _on_join_failed(reason: String) -> void:

@@ -1,9 +1,9 @@
 #!/bin/bash
-# The rejoin test: the real server (waiting 6s for a player who drops, saving
-# games in a folder of its own) and two players on this machine over
+# The rejoin test: the real server (waiting 6s for a player who drops) and two
+# players on this machine over
 # localhost, one over WebSockets as a browser and one over ENet. Their
-# connections drop, hang and come back; the game waits, asks, is saved and
-# continued. See tools/net_rejoin_driver.gd for what each checks; the
+# connections drop, hang and come back; the game waits, asks, is held while
+# nobody is connected, and ends when nobody comes back. See tools/net_rejoin_driver.gd for what each checks; the
 # server's log is checked here.
 # Run from anywhere:  godot/tools/rejoin_test.sh   (GODOT=/path/to/godot to pick one)
 set -u
@@ -43,12 +43,10 @@ expect "Nobody came back in time; asking the other players what to do." "it asks
 expect "Ben gave Ann's crew to the computer." "Ben gives her crew to the computer"
 expect "The NAVS' player is back at the helm." "Ann takes it back"
 expect "Ben chose to keep waiting for Ann." "Ben chooses to keep waiting"
-expect "Ben saved the game for later, as" "then saves it for later"
-expect "continues saved game" "Ann continues it from her list"
+expect "Nobody is connected; holding the match up to 6s" "then he drops too, and the match is held for them"
 expect "Ann left the game; asking the other players what to do." "Ann leaving on purpose: the others are asked too"
-expect "for players who lost their connection to come back to" "Ben alone drops: the game is saved for him"
-expect "is back, reopening saved game" "and reopened when his copy reconnects"
-ls "$logs/saves"/*.cfg > /dev/null 2>&1 && echo "  [PASS] server: saved games are on disk" || { echo "  [FAIL] server: no saved games on disk"; fail=1; }
+expect "Match over: nobody came back" "Ben alone drops for good: the match is over"
+ls "$logs/saves"/*.cfg > /dev/null 2>&1 && { echo "  [FAIL] server: a game was kept on disk"; fail=1; } || echo "  [PASS] server: no game kept on disk"
 
 for who in rejoin-ann rejoin-ben; do
 	grep -E '\[(PASS|FAIL)\]|NET_RESULT|SCRIPT ERROR|ERROR:' "$logs/$who.txt" | grep -v "resources still in use"

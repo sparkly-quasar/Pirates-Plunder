@@ -666,18 +666,15 @@ func clear_crew() -> void:
 # --- one saved game ----------------------------------------------------------
 
 ## Three save slots for games on this computer (single player, practice,
-## players sharing one computer), and one for an online match the host runs.
-## The in-game menu's Save Game picks a slot; the main menu's Saved Games
-## loads or deletes them, and Continue picks up the newest. A game on one
-## computer is cleared from its slot once it's played to the end; an online
-## match instead saves itself after every game, so a campaign can go on over
-## many evenings. Slot 1 is the file the single slot always used.
+## players sharing one computer). The in-game menu's Save Game picks a slot;
+## the main menu's Saved Games loads or deletes them, and Continue picks up
+## the newest. A game is cleared from its slot once it's played to the end.
+## Online games aren't saved: they last as long as people are playing them.
+## Slot 1 is the file the single slot always used.
 const SAVE_PATH := "user://savegame.cfg"
-const ONLINE_SAVE_PATH := "user://online_save.cfg"
-var save_path := SAVE_PATH # the tests point these elsewhere
-var online_save_path := ONLINE_SAVE_PATH
-## The saved game to load into the next Main scene, then emptied. Empty after
-## loading an online match saved between games: the next island is a new one.
+var save_path := SAVE_PATH # the tests point this elsewhere
+## The saved game to load into the next Main scene, then emptied. (A player
+## coming back into an online game gets its people this way.)
 var resume: Dictionary = {}
 ## Whether the game now running came from a save slot.
 var resumed := false
@@ -685,8 +682,8 @@ var resumed := false
 ## so it can be cleared when the game is played to the end. "" for none.
 var current_slot := ""
 const SLOTS := 3
-## An online match: crew -> the player id (player_id()) of whoever sailed it,
-## so each friend who comes back to a saved match gets their own crew again.
+## An online match: crew -> the player id (player_id()) of whoever sails it,
+## so a player whose connection dropped gets their own crew again.
 var seat_owners := {}
 
 ## Slot `i` (0, 1, 2) for games on this computer.
@@ -742,15 +739,9 @@ static func saved_when(unix: int, now: int = -1) -> String:
 func can_save() -> bool:
 	if tutorial:
 		return false
-	return mode == Mode.SOLO or mode == Mode.COMPUTER or mode == Mode.HOTSEAT or mode == Mode.HOST
+	return mode == Mode.SOLO or mode == Mode.COMPUTER or mode == Mode.HOTSEAT
 
-## Where this game saves: online matches have their own slot, so they never
-## overwrite a game saved on this computer.
-func save_slot() -> String:
-	return online_save_path if mode == Mode.HOST or mode == Mode.SERVER else save_path
-
-## `game` is GameServer.save_state(), or empty for an online match saved
-## between games. `path` defaults to save_slot().
+## `game` is GameServer.save_state(). `path` defaults to the first slot.
 func save_game(game: Dictionary, summary: String, path := "") -> void:
 	var cfg := ConfigFile.new()
 	cfg.set_value("save", "mode", mode)
@@ -761,7 +752,6 @@ func save_game(game: Dictionary, summary: String, path := "") -> void:
 	cfg.set_value("save", "partner", partner)
 	cfg.set_value("save", "target", team_target)
 	cfg.set_value("save", "ctrl", resolved_controllers())
-	cfg.set_value("save", "owners", seat_owners)
 	cfg.set_value("save", "summary", summary)
 	cfg.set_value("save", "match", match_state())
 	cfg.set_value("save", "campaign", campaign_chapter)
@@ -769,21 +759,9 @@ func save_game(game: Dictionary, summary: String, path := "") -> void:
 	cfg.set_value("save", "turn", turn_seconds)
 	cfg.set_value("save", "game", game)
 	cfg.set_value("save", "saved_at", int(Time.get_unix_time_from_system()))
-	var where := path if path != "" else save_slot()
+	var where := path if path != "" else save_path
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(where).get_base_dir())
 	cfg.save(where)
-
-## An online match between games: the crews, the score and coaching, and who
-## sailed what. Continuing it starts the next island.
-func save_match(path := "") -> void:
-	save_game({}, match_summary(), path)
-
-## "Online match: NAVS 2, Pirates 1 after 3 games" for the menu.
-func match_summary() -> String:
-	var parts: Array[String] = []
-	for t in mini(team_count, match_score.size()):
-		parts.append("%s %d" % [team_name(t), int(match_score[t])])
-	return "Online match: %s after %d game%s" % [", ".join(parts), match_games, "" if match_games == 1 else "s"]
 
 func has_save(path := "") -> bool:
 	return FileAccess.file_exists(path if path != "" else save_path)
@@ -795,17 +773,15 @@ func save_summary(path := "") -> String:
 		return ""
 	return str(cfg.get_value("save", "summary", ""))
 
-## Sets everything up to continue the saved game; false if there isn't one.
-## An online match may have been saved between games (no game in it): then
-## the next game is on a new island, with the crews as they stand.
+## Sets everything up to continue the saved game; false if there isn't one
+## (or it's an online one, from a version that saved those).
 func load_game(path := "") -> bool:
 	var cfg := ConfigFile.new()
 	if cfg.load(path if path != "" else save_path) != OK:
 		return false
 	var game: Variant = cfg.get_value("save", "game", {})
 	var saved_mode := int(cfg.get_value("save", "mode", Mode.COMPUTER))
-	var online := saved_mode == Mode.HOST or saved_mode == Mode.SERVER
-	if not game is Dictionary or (game.is_empty() and not online):
+	if not game is Dictionary or game.is_empty() or not saved_mode in [Mode.SOLO, Mode.COMPUTER, Mode.HOTSEAT]:
 		return false
 	reset()
 	mode = saved_mode as Mode
@@ -821,25 +797,12 @@ func load_game(path := "") -> bool:
 	var ctrl: Variant = cfg.get_value("save", "ctrl", [])
 	if ctrl is Array and ctrl.size() == MAX_TEAMS:
 		controllers = ctrl.map(func(v: Variant) -> int: return clampi(int(v), 0, Ctrl.FRIEND))
-	var owners: Variant = cfg.get_value("save", "owners", {})
-	seat_owners = {}
-	if owners is Dictionary:
-		for t in owners:
-			if int(t) >= 0 and int(t) < MAX_TEAMS and str(owners[t]) != "":
-				seat_owners[int(t)] = str(owners[t])
-	if online:
-		# A crew someone sailed is theirs to come back to, even if the computer
-		# took it over when they left.
-		for t in seat_owners:
-			controllers[t] = Ctrl.HUMAN
-		if game.is_empty():
-			island_seed = randi()
 	campaign_chapter = clampi(int(cfg.get_value("save", "campaign", -1)), -1, Campaign.count() - 1)
 	if campaign_chapter >= 0:
 		Campaign.level = clampi(int(cfg.get_value("save", "campaign_level", 0)), 0, 2)
 	turn_seconds = clampi(int(cfg.get_value("save", "turn", 0)), 0, 3600)
 	resume = game
-	current_slot = "" if online else (path if path != "" else save_path)
+	current_slot = path if path != "" else save_path
 	configured = true
 	return true
 
@@ -849,7 +812,7 @@ func delete_save(path := "") -> void:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(where))
 
 ## A random name for this copy of the game, kept on disk, so a host or a
-## server can give a returning player their own crew in a saved match. It's
+## server can give a player whose connection dropped their own crew again. It's
 ## only random letters, nothing about the player. Tests running several copies
 ## on one computer give each its own with --player-id=.
 const PLAYER_PATH := "user://player.cfg"

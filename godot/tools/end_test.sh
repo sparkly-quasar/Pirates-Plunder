@@ -1,6 +1,6 @@
 #!/bin/bash
 # End the Game: the real server and two players. Ann's connection goes; Ben
-# is asked at once and ends the game: he's sent away, and nothing is saved.
+# is asked at once and ends the game: he's sent away, and the server is free.
 # See tools/net_end_driver.gd.
 # Run from anywhere:  godot/tools/end_test.sh   (GODOT=/path/to/godot to pick one)
 set -u
@@ -26,6 +26,6 @@ expect() {
 }
 expect "Ben ended the game." "Ben ends the game"
 expect "Match over: its players ended it" "and the match is over"
-if ls "$logs/saves"/*.cfg > /dev/null 2>&1; then echo "  [FAIL] server: a saved game was kept"; fail=1; else echo "  [PASS] server: no saved game kept"; fi
+if ls "$logs/saves"/*.cfg > /dev/null 2>&1; then echo "  [FAIL] server: a game was kept on disk"; fail=1; else echo "  [PASS] server: no game kept on disk"; fi
 for who in end-ann end-ben; do grep -E '\[(PASS|FAIL)\]|NET_RESULT|SCRIPT ERROR' "$logs/$who.txt"; done
 if [ $fail -eq 0 ]; then rm -rf "$logs"; echo "END_TEST: ALL PASS"; else echo "(logs in $logs)"; echo "END_TEST: FAIL"; exit 1; fi

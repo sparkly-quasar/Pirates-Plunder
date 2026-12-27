@@ -85,7 +85,7 @@ func _navs() -> void:
 	# The Pirates' player quits on their turn 2: we're asked at once what to
 	# do, and carry on with the computer sailing their crew.
 	var asked := {"n": 0}
-	Net.decision_asked.connect(func(_names: String, _can_save: bool) -> void: asked.n += 1)
+	Net.decision_asked.connect(func(_names: String) -> void: asked.n += 1)
 	await _until(func() -> bool: return asked.n > 0 or s.is_computer(P), 30.0)
 	_check(asked.n > 0 and str(Net.decision_info.get("gone", "")) == "left the game", "navs: the Pirates' player left the game, and we're asked what to do")
 	Net.choose("replace")
